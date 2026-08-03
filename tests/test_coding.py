@@ -4,7 +4,11 @@ from Bio.Seq import Seq
 from Bio.SeqFeature import SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
-from coding import recover_exon_location, recover_single_exon_cds_location
+from coding import (
+    recover_exon_location,
+    recover_nucleotide_location,
+    recover_single_exon_cds_location,
+)
 from hits import MatchedFeature
 from models import BlastHit, ReferenceFeature, TargetSequence
 
@@ -128,6 +132,21 @@ def test_rejects_noncanonical_hsp_when_the_perl_terminal_scan_has_no_stop() -> N
     match = _match(target, subject_start=301, subject_end=360)
 
     assert recover_single_exon_cds_location(target, match) is None
+
+
+def test_repetitive_alignment_does_not_count_all_optimal_paths() -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 10_000), id="target"))
+    match = _match(
+        target,
+        subject_start=5_000,
+        subject_end=5_029,
+        nucleotide_sequence="A" * 30,
+    )
+
+    location = recover_nucleotide_location(target, match)
+
+    assert int(location.start) >= 0
+    assert int(location.end) <= len(target.sequence)
 
 
 

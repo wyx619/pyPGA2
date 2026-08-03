@@ -56,11 +56,6 @@ def _aligned_target_span(
     if match.hit.subject_strand < 0:
         window = window.reverse_complement()
     alignments = _alignment_engine().align(str(reference).upper(), str(window))
-    # Synthetic/unit-test sequences (and genuinely divergent loci) may have
-    # no positive-scoring local alignment. Preserve the selected HSP rather
-    # than indexing an empty alignment collection.
-    if not alignments:
-        return _fallback_hit_location(match)
     # Local alignment can have many equally scoring placements in repetitive
     # sequence. Anchor the placement to the reported HSP so that an arbitrary
     # first placement at the edge of the search window cannot move a feature.
