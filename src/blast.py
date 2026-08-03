@@ -20,14 +20,7 @@ def _directory_candidate(directory: Path, name: str) -> Path:
     return next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
 
 
-def _resolve_executable(name: str, explicit: Path | None, directory: Path | None) -> Path:
-    if explicit is not None:
-        return explicit
-
-    environment_value = os.environ.get(f"PGA2_{name.upper()}") or os.environ.get(name.upper())
-    if environment_value:
-        return Path(environment_value)
-
+def _resolve_executable(name: str, directory: Path | None) -> Path:
     if directory is not None:
         return _directory_candidate(directory, name)
 
@@ -62,15 +55,12 @@ class BlastPaths:
         cls,
         *,
         directory: Path | None = None,
-        makeblastdb: Path | None = None,
-        blastn: Path | None = None,
-        tblastn: Path | None = None,
     ) -> BlastPaths:
-        """Resolve BLAST+ from explicit paths, environment, directory, or PATH."""
+        """Resolve BLAST+ from an explicit directory or the process PATH."""
         resolved = {
-            "makeblastdb": _resolve_executable("makeblastdb", makeblastdb, directory),
-            "blastn": _resolve_executable("blastn", blastn, directory),
-            "tblastn": _resolve_executable("tblastn", tblastn, directory),
+            "makeblastdb": _resolve_executable("makeblastdb", directory),
+            "blastn": _resolve_executable("blastn", directory),
+            "tblastn": _resolve_executable("tblastn", directory),
         }
         paths = cls(**resolved)
         paths.validate()
@@ -87,7 +77,7 @@ class BlastPaths:
             names = ", ".join(missing)
             raise BlastError(
                 f"Missing BLAST+ executable(s): {names}. Install BLAST+ and add it to PATH, "
-                "set PGA2_MAKEBLASTDB/PGA2_BLASTN/PGA2_TBLASTN, or pass the corresponding CLI paths."
+                "or pass --blast-dir."
             )
 
 

@@ -4,6 +4,7 @@ import pytest
 from Bio.Seq import Seq
 from Bio.SeqFeature import SimpleLocation
 
+import blast
 from blast import BlastError, BlastPaths, BlastRunner, parse_outfmt6
 from models import ReferenceFeature
 
@@ -35,13 +36,13 @@ def test_blast_paths_reports_missing_programs(tmp_path: Path) -> None:
         BlastPaths.from_directory(tmp_path).validate()
 
 
-def test_blast_paths_resolve_explicit_environment_paths(tmp_path: Path, monkeypatch) -> None:
+def test_blast_paths_resolve_path_tools(tmp_path: Path, monkeypatch) -> None:
     executables = {}
     for name in ("makeblastdb", "blastn", "tblastn"):
         path = tmp_path / f"{name}.custom"
         path.write_text("executable", encoding="ascii")
         executables[name] = path
-        monkeypatch.setenv(f"PGA2_{name.upper()}", str(path))
+    monkeypatch.setattr(blast.shutil, "which", lambda candidate: str(executables[candidate.removesuffix(".exe")]))
 
     paths = BlastPaths.resolve()
 

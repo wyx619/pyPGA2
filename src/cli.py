@@ -123,7 +123,7 @@ def _annotation_options() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
             type=click.Path(path_type=Path, file_okay=False, dir_okay=True),
             default=None,
             metavar="DIR",
-            help="BLAST+ directory; otherwise discover executables from PATH or environment.",
+            help="BLAST+ directory; otherwise discover executables from PATH.",
         ),
         click.option("--preflight", is_flag=True, help="Validate inputs and show planned query groups without running BLAST."),
     )

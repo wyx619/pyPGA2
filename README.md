@@ -56,10 +56,8 @@ For GenBank reannotation, pyPGA2 transfers non-empty description, accession/vers
 
 Executables are resolved independently in this order:
 
-1. `PGA2_MAKEBLASTDB`, `PGA2_BLASTN`, and `PGA2_TBLASTN`
-2. `MAKEBLASTDB`, `BLASTN`, and `TBLASTN`
-3. `--blast-dir`
-4. `PATH`
+1. `--blast-dir`
+2. `PATH`
 
 For example:
 
