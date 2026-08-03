@@ -1,0 +1,10 @@
+Perl/
+build/
+dist/
+.venv/
+test/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+validation/

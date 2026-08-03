@@ -1,0 +1,677 @@
+﻿"""Resolve selected BLAST evidence into final annotation decisions.
+
+The legacy program interleaves evidence parsing, coordinate recovery and
+GenBank printing.  This module keeps the same biological decision points but
+separates them from serialization: one complete locus evidence set produces
+one or more final ``ResolvedFeature`` values exactly once.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from enum import Enum, auto
+
+from Bio.Seq import Seq
+from Bio.SeqFeature import CompoundLocation, SimpleLocation
+
+from coding import (
+    CANONICAL_START_CODONS,
+    is_complete_cds_sequence,
+    recover_hsp_location,
+    recover_nucleotide_location,
+    recover_rna_location,
+    recover_single_exon_cds_location,
+    recover_spliced_cds_parts,
+    recover_trna_location,
+    rna_anchor_found,
+    trna_anchor_found,
+)
+from config import AnnotationConfig
+from hits import MatchedFeature
+from ir import InvertedRepeat
+from models import TargetSequence
+
+
+class LocusMode(Enum):
+    """The topology selected from evidence, rather than a gene-name rule."""
+
+    SINGLE_CDS = auto()
+    SPLICED_CDS = auto()
+    TRANS_SPLICED_CDS = auto()
+    SINGLE_RNA = auto()
+    SPLICED_RNA = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedFeature:
+    """One final biological feature ready for GenBank assembly."""
+
+    name: str
+    feature_type: str
+    location: object
+    product: str | None = None
+    repeat_eligible: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class LocusEvidence:
+    """All selected evidence for one locus and its inferred topology."""
+
+    name: str
+    matches: tuple[MatchedFeature, ...]
+    gene_matches: tuple[MatchedFeature, ...]
+    protein_matches: tuple[MatchedFeature, ...]
+    rna_matches: tuple[MatchedFeature, ...]
+    cds_groups: tuple[tuple[MatchedFeature, ...], ...]
+    rna_groups: tuple[tuple[MatchedFeature, ...], ...]
+
+    @classmethod
+    def from_matches(cls, name: str, matches: list[MatchedFeature]) -> LocusEvidence:
+        ordered = tuple(matches)
+        return cls(
+            name=name,
+            matches=ordered,
+            gene_matches=tuple(match for match in ordered if match.reference.query_kind == "nucleotide_gene"),
+            protein_matches=tuple(match for match in ordered if match.reference.query_kind == "protein_cds"),
+            rna_matches=tuple(match for match in ordered if match.reference.query_kind == "nucleotide_rna"),
+            cds_groups=_compound_groups(ordered, query_kind="protein_exon"),
+            rna_groups=_compound_groups(ordered, query_kind="nucleotide_rna"),
+        )
+
+    @property
+    def rna_kind(self) -> str | None:
+        return next((match.reference.kind for match in self.rna_matches), None)
+
+    @property
+    def simple_protein_matches(self) -> tuple[MatchedFeature, ...]:
+        return tuple(match for match in self.protein_matches if not _has_compound_source(match))
+
+    @property
+    def mode(self) -> LocusMode:
+        if self.cds_groups:
+            return LocusMode.TRANS_SPLICED_CDS if self.simple_protein_matches else LocusMode.SPLICED_CDS
+        if self.rna_groups:
+            return LocusMode.SPLICED_RNA
+        return LocusMode.SINGLE_RNA if self.rna_kind is not None else LocusMode.SINGLE_CDS
+
+    @property
+    def product(self) -> str | None:
+        return next((match.reference.product for match in self.matches if match.reference.product), None)
+
+
+def _catalog(matches: list[MatchedFeature]) -> list[LocusEvidence]:
+    by_name: dict[str, list[MatchedFeature]] = defaultdict(list)
+    for match in matches:
+        by_name[match.reference.name].append(match)
+    return [LocusEvidence.from_matches(name, entries) for name, entries in sorted(by_name.items())]
+
+
+def _has_compound_source(match: MatchedFeature) -> bool:
+    source = match.reference.source_feature
+    return source is not None and isinstance(source.location, CompoundLocation)
+
+
+def _compound_groups(
+    matches: tuple[MatchedFeature, ...],
+    *,
+    query_kind: str,
+) -> tuple[tuple[MatchedFeature, ...], ...]:
+    """Group exon HSPs by the complete reference feature they belong to."""
+    grouped: dict[str, list[MatchedFeature]] = defaultdict(list)
+    for match in matches:
+        source = match.reference.source_feature
+        if (
+            match.reference.query_kind == query_kind
+            and match.reference.exon_number is not None
+            and source is not None
+            and isinstance(source.location, CompoundLocation)
+        ):
+            grouped[str(source.location)].append(match)
+    return tuple(
+        tuple(sorted(group, key=lambda match: match.reference.exon_number or 0))
+        for _location, group in sorted(grouped.items())
+    )
+
+
+def _outer_location(parts: list[SimpleLocation]) -> SimpleLocation:
+    starts = [int(part.start) for part in parts]
+    ends = [int(part.end) for part in parts]
+    strands = {part.strand for part in parts}
+    strand = next(iter(strands)) if len(strands) == 1 else None
+    return SimpleLocation(min(starts), max(ends), strand=strand)
+
+
+def _full_nucleotide_query_location(match: MatchedFeature) -> SimpleLocation:
+    """Extend a nucleotide HSP to its full query in the reported direction."""
+    hit = match.hit
+    before = hit.query_start - 1
+    after = len(match.reference.sequence) - hit.query_end
+    if hit.subject_strand > 0:
+        return SimpleLocation(hit.subject_start - before - 1, hit.subject_end + after, strand=1)
+    return SimpleLocation(hit.subject_end - after - 1, hit.subject_start + before, strand=-1)
+
+
+def _lost_single_intron(parts: list[SimpleLocation]) -> bool:
+    if len(parts) != 2 or parts[0].strand != parts[1].strand:
+        return False
+    if parts[0].strand == 1:
+        return int(parts[1].start) <= int(parts[0].end)
+    return int(parts[0].start) <= int(parts[1].end)
+
+
+def _location_length(location: object) -> int:
+    if isinstance(location, CompoundLocation):
+        return sum(int(part.end) - int(part.start) for part in location.parts)
+    return int(location.end) - int(location.start)
+
+
+def _legacy_coverage_length(location: object) -> int:
+    """Measure an emitted location as PGA v2's one-based coordinate arithmetic.
+
+    The Perl branches compare ``end - start`` rather than inclusive feature
+    length.  Biopython locations are half-open, so their ordinary length is
+    one base larger for each simple component.
+    """
+    if isinstance(location, CompoundLocation):
+        return sum(max(0, int(part.end) - int(part.start) - 1) for part in location.parts)
+    return max(0, int(location.end) - int(location.start) - 1)
+
+
+def _map_location(location: object, repeat: InvertedRepeat, *, from_first: bool) -> object:
+    """Translate a simple or compound location into the opposite IR copy."""
+    if isinstance(location, CompoundLocation):
+        return CompoundLocation(
+            [_map_location(part, repeat, from_first=from_first) for part in location.parts],
+            operator=location.operator,
+        )
+    mapped_start, mapped_end = repeat.map_interval(
+        int(location.start) + 1,
+        int(location.end),
+        from_first=from_first,
+    )
+    strand = None if location.strand is None else -location.strand
+    return SimpleLocation(mapped_start - 1, mapped_end, strand=strand)
+
+
+def _resolution_key(feature: ResolvedFeature) -> tuple[str, str, str, str | None]:
+    return feature.name, feature.feature_type, str(feature.location), feature.product
+
+
+def _reference_order(match: MatchedFeature) -> tuple[str, int, int]:
+    source = match.reference.source_feature
+    start = int(source.location.start) if source is not None and source.location is not None else -1
+    return match.reference.record_id, match.reference.source_order, start
+
+
+@dataclass(slots=True)
+class AnnotationResolver:
+    """Resolve one target through explicit evidence-topology strategies."""
+
+    target: TargetSequence
+    config: AnnotationConfig
+    warnings: list[str] | None = None
+    inverted_repeat: InvertedRepeat | None = None
+
+    def resolve(self, matches: list[MatchedFeature]) -> list[ResolvedFeature]:
+        resolved: list[ResolvedFeature] = []
+        for evidence in _catalog(matches):
+            resolved.extend(self._resolve_locus(evidence))
+        return self._expand_repeat_copies(self._deduplicate(resolved))
+
+    def _resolve_locus(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        match evidence.mode:
+            case LocusMode.SINGLE_CDS:
+                return self._resolve_single_cds(evidence)
+            case LocusMode.SPLICED_CDS:
+                return self._resolve_spliced_cds(evidence)
+            case LocusMode.TRANS_SPLICED_CDS:
+                if self.config.link_rps12:
+                    return self._resolve_trans_spliced_cds(evidence)
+                return self._resolve_unlinked_trans_spliced_cds(evidence)
+            case LocusMode.SPLICED_RNA:
+                return self._resolve_spliced_rna(evidence)
+            case LocusMode.SINGLE_RNA:
+                return self._resolve_single_rna(evidence)
+        raise AssertionError(f"Unhandled locus mode: {evidence.mode}")
+
+    def _coverage_in_range(self, location: object, reference_length: int) -> bool:
+        """Return whether a recovered span passes PGA's strict qcoverage bounds."""
+        if reference_length <= 0:
+            return False
+        ratio = _legacy_coverage_length(location) / reference_length
+        return self.config.qcoverage.minimum < ratio < self.config.qcoverage.maximum
+
+    def _accept_with_coverage_warning(
+        self,
+        location: object,
+        reference_length: int,
+        *,
+        name: str,
+        label: str,
+        allow_redundant: bool,
+    ) -> bool:
+        """Diagnose out-of-range coverage before optionally retaining it."""
+        in_range = self._coverage_in_range(location, reference_length)
+        if not in_range:
+            self._coverage_warning(name, location, reference_length, label)
+        if in_range:
+            return True
+        return allow_redundant and self.config.retain_redundant_cds
+
+    def _warning_once(self, message: str) -> None:
+        if self.warnings is not None and message not in self.warnings:
+            self.warnings.append(message)
+
+    def _coverage_warning(self, name: str, location: object, reference_length: int, label: str) -> None:
+        if reference_length <= 0:
+            return
+        ratio = _legacy_coverage_length(location) / reference_length
+        if self.config.qcoverage.minimum < ratio < self.config.qcoverage.maximum:
+            return
+        if ratio <= self.config.qcoverage.minimum:
+            bound = "less than"
+        else:
+            bound = "more than"
+        action = "need to be checked" if self.config.retain_redundant_cds else "has not been annotated"
+        feature_kind = "rRNA" if label.endswith("rRNA") else "PCG"
+        boundary = self.config.qcoverage.minimum if bound == "less than" else self.config.qcoverage.maximum
+        self._warning_once(
+            f"Warning: {name} ({label}) {action} due to query coverage per annotated "
+            f"{feature_kind} {bound} {boundary:g}!"
+        )
+
+    def _noncanonical_start_warning(self, name: str, location: object, label: str) -> None:
+        if location.strand not in {-1, 1}:
+            return
+        coding = str(location.extract(self.target.sequence)).upper()
+        if coding[:3] in CANONICAL_START_CODONS:
+            return
+        direction = "positive" if location.strand == 1 else "negative"
+        self._warning_once(f"Warning: {name} ({direction} {label}) has non-canonical start codon!")
+
+    def _resolve_single_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        resolved: list[ResolvedFeature] = []
+        for match in evidence.protein_matches:
+            location = recover_single_exon_cds_location(self.target, match)
+            if location is None:
+                continue
+            reference_length = len(match.reference.nucleotide_sequence or "")
+            direction = "positive" if location.strand == 1 else "negative"
+            if not self._accept_with_coverage_warning(
+                location,
+                reference_length,
+                name=evidence.name,
+                label=f"{direction} no-intron PCG",
+                allow_redundant=True,
+            ):
+                continue
+            self._noncanonical_start_warning(evidence.name, location, "no-intron PCG")
+            repeat_eligible = is_complete_cds_sequence(location.extract(self.target.sequence))
+            resolved.extend(
+                (
+                    ResolvedFeature(evidence.name, "gene", location, repeat_eligible=repeat_eligible),
+                    ResolvedFeature(
+                        evidence.name,
+                        "CDS",
+                        location,
+                        evidence.product,
+                        repeat_eligible,
+                    ),
+                )
+            )
+        return resolved
+
+    def _resolve_spliced_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        resolved: list[ResolvedFeature] = []
+        for group in evidence.cds_groups:
+            resolved.extend(self._resolve_cds_group(evidence, group))
+        return resolved
+
+    def _resolve_cds_group(
+        self,
+        evidence: LocusEvidence,
+        exon_matches: tuple[MatchedFeature, ...],
+    ) -> list[ResolvedFeature]:
+        gene_match = next(iter(evidence.gene_matches), None)
+        outer_hint = recover_nucleotide_location(self.target, gene_match) if gene_match is not None else None
+        complete_match = next(
+            (
+                match
+                for match in evidence.protein_matches
+                if match.reference.source_feature is not None
+                and exon_matches[0].reference.source_feature is not None
+                and str(match.reference.source_feature.location)
+                == str(exon_matches[0].reference.source_feature.location)
+            ),
+            None,
+        )
+        parts = recover_spliced_cds_parts(
+            self.target,
+            list(exon_matches),
+            outer_location=outer_hint,
+            complete_match=complete_match,
+        )
+        if not parts:
+            return []
+        outer = _outer_location(parts)
+        lost_intron = _lost_single_intron(parts)
+        cds_location: object = outer if lost_intron else CompoundLocation(parts, operator="join")
+        source = exon_matches[0].reference.source_feature
+        reference_length = _location_length(source.location) if source is not None and source.location is not None else 0
+        direction = "positive" if outer.strand == 1 else "negative"
+        intron_word = "one-intron" if len(parts) == 2 else "two-intron"
+        if not self._accept_with_coverage_warning(
+            cds_location,
+            reference_length,
+            name=evidence.name,
+            label=f"{direction} {intron_word} PCG",
+            allow_redundant=True,
+        ):
+            return []
+        if complete_match is not None:
+            self._noncanonical_start_warning(evidence.name, cds_location, f"{intron_word} PCG")
+        repeat_eligible = is_complete_cds_sequence(cds_location.extract(self.target.sequence))
+        if lost_intron and self.warnings is not None:
+            direction = "positive" if outer.strand == 1 else "negative"
+            self.warnings.append(f"Warning: {evidence.name} ({direction} one-intron PCG) lost intron!")
+        return [
+            ResolvedFeature(evidence.name, "gene", outer, repeat_eligible=repeat_eligible),
+            ResolvedFeature(evidence.name, "CDS", cds_location, evidence.product, repeat_eligible),
+        ]
+
+    def _shared_exon_match(self, evidence: LocusEvidence) -> MatchedFeature | None:
+        """Use the independent short CDS HSP as the trans-spliced shared exon."""
+        candidates = [
+            match
+            for match in evidence.simple_protein_matches
+            if match.reference.nucleotide_sequence is not None
+        ]
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda match: (
+                len(match.reference.nucleotide_sequence or match.reference.sequence),
+                -match.hit.identity,
+                match.hit.subject_interval,
+            ),
+        )
+
+    def _resolve_trans_spliced_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        shared_match = self._shared_exon_match(evidence)
+        if shared_match is None:
+            return []
+        shared_exon = recover_hsp_location(shared_match)
+        resolved: list[ResolvedFeature] = []
+        for group in evidence.cds_groups:
+            parts = recover_spliced_cds_parts(self.target, list(group))
+            if not parts:
+                continue
+            tail_outer = _outer_location(parts)
+            resolved.extend(
+                (
+                    ResolvedFeature(
+                        evidence.name,
+                        "gene",
+                        CompoundLocation([shared_exon, tail_outer], operator="join"),
+                    ),
+                    ResolvedFeature(
+                        evidence.name,
+                        "CDS",
+                        CompoundLocation([shared_exon, *parts], operator="join"),
+                        evidence.product,
+                        True,
+                    ),
+                )
+            )
+            mapped = self._mapped_tail(parts, tail_outer)
+            if mapped is None:
+                continue
+            mapped_outer = _outer_location(mapped)
+            resolved.extend(
+                (
+                    ResolvedFeature(
+                        evidence.name,
+                        "gene",
+                        CompoundLocation([shared_exon, mapped_outer], operator="join"),
+                    ),
+                    ResolvedFeature(
+                        evidence.name,
+                        "CDS",
+                        CompoundLocation([shared_exon, *mapped], operator="join"),
+                        evidence.product,
+                        True,
+                    ),
+                )
+            )
+        return resolved
+
+    def _resolve_unlinked_trans_spliced_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        """Emit the legacy ``link=N`` representation of trans-spliced evidence.
+
+        PGA writes the short shared CDS HSP as an independent feature and each
+        compound tail as its own gene/CDS pair, then only renames the emitted
+        fragments.  It does not run those fragments through the normal CDS
+        coverage or start-codon diagnostics.  This strategy is selected from
+        evidence topology, not from a gene-name exception.
+        """
+
+        resolved: list[ResolvedFeature] = []
+        shared_match = self._shared_exon_match(evidence)
+        if shared_match is not None:
+            shared_exon = recover_hsp_location(shared_match)
+            resolved.extend(
+                (
+                    ResolvedFeature(evidence.name, "gene", shared_exon, repeat_eligible=False),
+                    ResolvedFeature(
+                        evidence.name,
+                        "CDS",
+                        shared_exon,
+                        evidence.product,
+                        repeat_eligible=False,
+                    ),
+                )
+            )
+        for group in evidence.cds_groups:
+            parts = recover_spliced_cds_parts(self.target, list(group))
+            if not parts:
+                continue
+            outer = _outer_location(parts)
+            resolved.extend(
+                (
+                    ResolvedFeature(evidence.name, "gene", outer),
+                    ResolvedFeature(
+                        evidence.name,
+                        "CDS",
+                        CompoundLocation(parts, operator="join"),
+                        evidence.product,
+                    ),
+                )
+            )
+        return resolved
+
+    def _mapped_tail(
+        self,
+        parts: list[SimpleLocation],
+        outer: SimpleLocation,
+    ) -> list[SimpleLocation] | None:
+        if self.inverted_repeat is None:
+            return None
+        start, end = int(outer.start) + 1, int(outer.end)
+        if self.inverted_repeat.contains_first(start, end):
+            mapped = [_map_location(part, self.inverted_repeat, from_first=True) for part in parts]
+        elif self.inverted_repeat.contains_second(start, end):
+            mapped = [_map_location(part, self.inverted_repeat, from_first=False) for part in parts]
+        else:
+            return None
+        return mapped if all(isinstance(part, SimpleLocation) for part in mapped) else None
+
+    def _resolve_spliced_rna(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        resolved: list[ResolvedFeature] = []
+        for group in evidence.rna_groups:
+            if len(group) < 2:
+                continue
+            parts = [_full_nucleotide_query_location(match) for match in group]
+            location = CompoundLocation(parts, operator="join")
+            resolved.extend(
+                (
+                    ResolvedFeature(evidence.name, "gene", _outer_location(parts)),
+                    ResolvedFeature(evidence.name, evidence.rna_kind or "tRNA", location, evidence.product),
+                )
+            )
+        return resolved
+
+    def _resolve_single_rna(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+        kind = evidence.rna_kind
+        if kind is None:
+            return []
+        anchors = evidence.gene_matches or evidence.rna_matches
+        reference_match = max(evidence.rna_matches or anchors, key=_reference_order)
+        reference = reference_match.reference.nucleotide_sequence or reference_match.reference.sequence
+        resolved: list[ResolvedFeature] = []
+        for anchor in anchors:
+            location = (
+                recover_rna_location(self.target, anchor, reference=reference)
+                if kind == "rRNA"
+                else recover_trna_location(self.target, anchor, reference=reference)
+            )
+            span = abs(int(location.end) - int(location.start))
+            anchored = (
+                rna_anchor_found(self.target, anchor, reference)
+                if kind == "rRNA"
+                else trna_anchor_found(self.target, anchor, reference)
+            )
+            if kind == "rRNA":
+                direction = "positive" if location.strand == 1 else "negative"
+                if not self._accept_with_coverage_warning(
+                    location,
+                    len(reference),
+                    name=evidence.name,
+                    label=f"{direction} rRNA",
+                    allow_redundant=True,
+                ):
+                    continue
+                if not anchored:
+                    direction = "positive" if location.strand == 1 else "negative"
+                    self._warning_once(
+                        f"Warning: {evidence.name} ({direction} rRNA) must be checked due to non-identical boundary with reference!"
+                    )
+            if kind == "tRNA" and span < 70:
+                direction = "positive" if location.strand == 1 else "negative"
+                self._warning_once(
+                    f"Warning: {evidence.name} ({direction} no-intron tRNA) has not been annotated due to short length!"
+                )
+                continue
+            if kind == "tRNA" and not anchored:
+                direction = "positive" if location.strand == 1 else "negative"
+                self._warning_once(
+                    f"Warning: {evidence.name} ({direction} no-intron tRNA) must be checked due to non-identical boundary with reference!"
+                )
+            resolved.extend(
+                (
+                    ResolvedFeature(evidence.name, "gene", location),
+                    ResolvedFeature(evidence.name, kind, location, evidence.product),
+                )
+            )
+        return resolved
+
+    def _expand_repeat_copies(self, features: list[ResolvedFeature]) -> list[ResolvedFeature]:
+        """Reproduce PGA's forward/reverse-complement exact-copy scan."""
+        sequence = str(self.target.sequence).upper()
+        reverse_complement = str(Seq(sequence).reverse_complement())
+        sequence_length = len(sequence)
+        expanded = list(features)
+        known = {_resolution_key(feature) for feature in expanded}
+        for feature in features:
+            if not feature.repeat_eligible:
+                continue
+            location = feature.location
+            if location.strand not in {-1, 1}:
+                continue
+            length = int(location.end) - int(location.start)
+            if length <= 0 or int(location.end) > sequence_length:
+                continue
+            genomic_string = sequence[int(location.start) : int(location.end)]
+            outer_start = int(location.start)
+            outer_end = int(location.end)
+            for haystack, reverse in ((sequence, False), (reverse_complement, True)):
+                cursor = 0
+                while True:
+                    position = haystack.find(genomic_string, cursor)
+                    if position < 0 or position >= sequence_length - length:
+                        break
+                    cursor = position + 1
+                    if not reverse and position == outer_start:
+                        continue
+                    candidate_start = position if not reverse else sequence_length - position - length
+                    candidate_end = position + length if not reverse else sequence_length - position
+                    candidate_strand = -location.strand if reverse else location.strand
+                    if not (candidate_end <= outer_start or candidate_start >= outer_end):
+                        continue
+                    mapped = self._copy_location(
+                        location,
+                        candidate_start,
+                        candidate_end,
+                        candidate_strand,
+                        outer_start,
+                        outer_end,
+                    )
+                    duplicate = ResolvedFeature(
+                        feature.name,
+                        feature.feature_type,
+                        mapped,
+                        feature.product,
+                        feature.repeat_eligible,
+                    )
+                    if _resolution_key(duplicate) not in known:
+                        expanded.append(duplicate)
+                        known.add(_resolution_key(duplicate))
+        return expanded
+
+    @staticmethod
+    def _copy_location(
+        location: object,
+        candidate_start: int,
+        candidate_end: int,
+        candidate_strand: int,
+        outer_start: int,
+        outer_end: int,
+    ) -> object:
+        if not isinstance(location, CompoundLocation):
+            return SimpleLocation(candidate_start, candidate_end, strand=candidate_strand)
+        flip = candidate_strand != location.strand
+        parts: list[SimpleLocation] = []
+        for part in location.parts:
+            if flip:
+                start = candidate_start + (outer_end - int(part.end))
+                end = candidate_start + (outer_end - int(part.start))
+            else:
+                start = candidate_start + (int(part.start) - outer_start)
+                end = candidate_start + (int(part.end) - outer_start)
+            parts.append(SimpleLocation(start, end, strand=candidate_strand))
+        return CompoundLocation(parts, operator=location.operator)
+
+    @staticmethod
+    def _deduplicate(features: list[ResolvedFeature]) -> list[ResolvedFeature]:
+        deduplicated: list[ResolvedFeature] = []
+        known: set[tuple[str, str, str, str | None]] = set()
+        for feature in features:
+            key = _resolution_key(feature)
+            if key not in known:
+                deduplicated.append(feature)
+                known.add(key)
+        return deduplicated
+
+
+def resolve_annotations(
+    target: TargetSequence,
+    matches: list[MatchedFeature],
+    config: AnnotationConfig,
+    *,
+    warnings: list[str] | None = None,
+    inverted_repeat: InvertedRepeat | None = None,
+) -> list[ResolvedFeature]:
+    """Resolve all selected evidence before GenBank assembly begins."""
+    return AnnotationResolver(target, config, warnings, inverted_repeat).resolve(matches)
+
