@@ -1,16 +1,19 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 from Bio import SeqIO
-from conftest import require_local_fixture
+from Bio.Seq import Seq
+from Bio.SeqFeature import SeqFeature, SimpleLocation
+from Bio.SeqRecord import SeqRecord
 
 from compare import record_signature, semantic_differences
 
-PROJECT_DIR = Path(__file__).resolve().parents[1]
 
-
-def test_golden_genbank_round_trips_to_the_same_semantic_signature(tmp_path: Path) -> None:
-    require_local_fixture("angiosperms", "out", "Rosa_roxburghii.gb")
-    source = PROJECT_DIR / "validation" / "angiosperms" / "out" / "Rosa_roxburghii.gb"
+def test_genbank_round_trips_to_the_same_semantic_signature(tmp_path: Path) -> None:
+    source = tmp_path / "source.gb"
+    record = SeqRecord(Seq("ACTG"), id="target", name="target", description="test record")
+    record.annotations.update({"molecule_type": "DNA", "topology": "circular"})
+    record.features.append(SeqFeature(SimpleLocation(0, 4, strand=1), type="source"))
+    SeqIO.write(record, source, "genbank")
     first = SeqIO.read(source, "genbank")
     copied = tmp_path / "copy.gb"
     SeqIO.write(first, copied, "genbank")
@@ -21,9 +24,6 @@ def test_golden_genbank_round_trips_to_the_same_semantic_signature(tmp_path: Pat
 
 
 def test_semantic_comparison_includes_topology_and_molecule_type() -> None:
-    from Bio.Seq import Seq
-    from Bio.SeqRecord import SeqRecord
-
     expected = SeqRecord(Seq("ACGT"), id="target")
     expected.annotations.update({"topology": "circular", "molecule_type": "DNA"})
     actual = SeqRecord(Seq("ACGT"), id="target")
@@ -35,6 +35,3 @@ def test_semantic_comparison_includes_topology_and_molecule_type() -> None:
         "topology differs ('circular' != 'linear')",
         "molecule_type differs ('DNA' != 'RNA')",
     ]
-
-
-

@@ -1,11 +1,25 @@
 from pathlib import Path
 
 from click.testing import CliRunner
-from conftest import require_local_fixture
 
-from cli import cli, main
+from cli import _configuration, cli, main
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+
+
+def _target_directory(tmp_path: Path) -> Path:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "sample.fasta").write_text(">sample\nACTG\n", encoding="ascii")
+    return target
+
+
+def _blast_directory(tmp_path: Path) -> Path:
+    blast = tmp_path / "blast"
+    blast.mkdir()
+    for name in ("makeblastdb.exe", "blastn.exe", "tblastn.exe"):
+        (blast / name).write_text("test", encoding="ascii")
+    return blast
 
 
 def test_missing_required_inputs_are_reported_together(capsys) -> None:
@@ -22,17 +36,16 @@ def test_missing_target_is_reported_when_reference_is_supplied(capsys) -> None:
     assert "-t / --target" in capsys.readouterr().err
 
 
-def test_preflight_accepts_annotate_subcommand_and_legacy_options(capsys) -> None:
-    require_local_fixture("angiosperms", "reference")
+def test_preflight_accepts_annotate_subcommand_and_legacy_options(capsys, tmp_path: Path) -> None:
     result = main(
         [
             "annotate",
             "-r",
-            str(PROJECT_DIR / "validation" / "angiosperms" / "reference"),
+            "ang",
             "-t",
-            str(PROJECT_DIR / "validation" / "angiosperms" / "target"),
+            str(_target_directory(tmp_path)),
             "--blast-dir",
-            str(PROJECT_DIR / "validation" / "blast"),
+            str(_blast_directory(tmp_path)),
             "--preflight",
         ]
     )
@@ -44,16 +57,15 @@ def test_preflight_accepts_annotate_subcommand_and_legacy_options(capsys) -> Non
     assert "302" in output
 
 
-def test_preflight_accepts_legacy_no_subcommand(capsys) -> None:
-    require_local_fixture("angiosperms", "reference")
+def test_preflight_accepts_legacy_no_subcommand(capsys, tmp_path: Path) -> None:
     result = main(
         [
             "-r",
-            str(PROJECT_DIR / "validation" / "angiosperms" / "reference"),
+            "ang",
             "-t",
-            str(PROJECT_DIR / "validation" / "angiosperms" / "target"),
+            str(_target_directory(tmp_path)),
             "--blast-dir",
-            str(PROJECT_DIR / "validation" / "blast"),
+            str(_blast_directory(tmp_path)),
             "--preflight",
         ]
     )
@@ -77,3 +89,27 @@ def test_click_help_uses_a_single_command_surface_and_short_version_option() -> 
     assert "--overwrite" not in help_result.output
     assert version_result.exit_code == 0
     assert "pga2, version 2.0.0" in version_result.output
+
+
+def test_reference_aliases_resolve_to_bundled_reference_directories() -> None:
+    base = {
+        "reference": "ang",
+        "target": Path("target"),
+        "output_dir": Path("out"),
+        "blast_dir": None,
+        "inverted_repeat_minimum": 1000,
+        "protein_identity_minimum": 40.0,
+        "link": "Y",
+        "redundancy": "N",
+        "qcoverage": "0.5,2.0",
+        "topology": "circular",
+        "warning_prefix": "warning",
+        "preflight": False,
+    }
+
+    ang = _configuration(base)
+    base["reference"] = "gym"
+    gym = _configuration(base)
+
+    assert ang.reference_dir == PROJECT_DIR / "src" / "reference" / "angiosperms"
+    assert gym.reference_dir == PROJECT_DIR / "src" / "reference" / "gymnosperms"

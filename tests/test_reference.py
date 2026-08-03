@@ -2,16 +2,15 @@
 from pathlib import Path
 
 from Bio.SeqFeature import CompoundLocation
-from conftest import require_local_fixture
 
 from reference import group_reference_features, load_reference_features
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+ANGIOSPERM_REFERENCE = PROJECT_DIR / "src" / "reference" / "angiosperms"
 
 
 def test_real_reference_is_extracted_into_all_legacy_query_groups() -> None:
-    require_local_fixture("angiosperms", "reference")
-    features = load_reference_features(PROJECT_DIR / "validation" / "angiosperms" / "reference")
+    features = load_reference_features(ANGIOSPERM_REFERENCE)
     groups = group_reference_features(features)
 
     assert Counter(feature.query_kind for feature in groups["nucleotide_gene"] + groups["nucleotide_rna"] + groups["protein_cds"] + groups["protein_exon"]) == {
@@ -27,8 +26,7 @@ def test_real_reference_is_extracted_into_all_legacy_query_groups() -> None:
 
 
 def test_compound_cds_retains_all_exon_queries() -> None:
-    require_local_fixture("angiosperms", "reference")
-    features = load_reference_features(PROJECT_DIR / "validation" / "angiosperms" / "reference")
+    features = load_reference_features(ANGIOSPERM_REFERENCE)
     clpp = [feature for feature in features if feature.name == "clpP"]
 
     full = next(feature for feature in clpp if feature.query_kind == "protein_cds")
@@ -40,8 +38,7 @@ def test_compound_cds_retains_all_exon_queries() -> None:
 
 
 def test_compound_trna_uses_individual_nucleotide_exon_queries() -> None:
-    require_local_fixture("angiosperms", "reference")
-    features = load_reference_features(PROJECT_DIR / "validation" / "angiosperms" / "reference")
+    features = load_reference_features(ANGIOSPERM_REFERENCE)
     trnk = [feature for feature in features if feature.name == "trnK-UUU"]
 
     exons = [feature for feature in trnk if feature.query_kind == "nucleotide_rna"]
@@ -52,8 +49,7 @@ def test_compound_trna_uses_individual_nucleotide_exon_queries() -> None:
 
 
 def test_second_protein_exon_uses_legacy_phase_offset() -> None:
-    require_local_fixture("angiosperms", "reference")
-    features = load_reference_features(PROJECT_DIR / "validation" / "angiosperms" / "reference")
+    features = load_reference_features(ANGIOSPERM_REFERENCE)
     rpl2_exon2 = next(
         feature
         for feature in features
@@ -65,8 +61,7 @@ def test_second_protein_exon_uses_legacy_phase_offset() -> None:
 
 
 def test_origin_split_trna_is_merged_in_coding_order() -> None:
-    require_local_fixture("angiosperms", "reference")
-    features = load_reference_features(PROJECT_DIR / "validation" / "angiosperms" / "reference")
+    features = load_reference_features(ANGIOSPERM_REFERENCE)
     trnh = [feature for feature in features if feature.name == "trnH-GUG"]
 
     assert len(trnh) == 2

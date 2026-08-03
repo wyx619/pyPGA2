@@ -20,6 +20,10 @@ from config import AnnotationConfig, ConfigurationError, CoverageRange
 from pipeline import annotate, preflight
 
 VERSION = "2.0.0"
+REFERENCE_ALIASES = {
+    "ang": "angiosperms",
+    "gym": "gymnosperms",
+}
 
 
 def _annotation_options() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -31,7 +35,7 @@ def _annotation_options() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
             "--reference",
             type=click.Path(path_type=Path, file_okay=False, dir_okay=True),
             metavar="DIR",
-            help="Reference GenBank directory.",
+            help="Reference GenBank directory, or ang (Amborella) / gym (Zamia).",
         ),
         click.option(
             "-t",
@@ -146,6 +150,9 @@ def _configuration(options: dict[str, Any]) -> AnnotationConfig:
         missing.append("-t / --target")
     if missing:
         raise click.UsageError(f"Missing required option(s): {', '.join(missing)}")
+    alias = str(reference_dir).casefold()
+    if alias in REFERENCE_ALIASES:
+        reference_dir = Path(__file__).resolve().parent / "reference" / REFERENCE_ALIASES[alias]
     return AnnotationConfig(
         reference_dir=reference_dir,
         target_dir=target_dir,

@@ -1,147 +1,144 @@
-# PGA2
+# pyPGA2
 
-PGA2 is a cross-platform Python implementation of PGA v2 for reference-based plastid genome annotation. It keeps BLAST+ as the search engine while moving input parsing, hit filtering, inverted-repeat detection, feature reconstruction, GenBank writing, and semantic comparison into Python.
+pyPGA2 is a cross-platform Python implementation of PGA v2 for reference-based plastid genome annotation. It uses BLAST+ for similarity searches and implements input parsing, hit filtering, inverted-repeat detection, feature reconstruction, GenBank writing, and Perl/Python semantic comparison in Python.
 
-Target directories may contain FASTA files or GenBank files. FASTA targets are annotated as new records. GenBank targets are reannotated: PGA2 retains their meaningful record metadata and source qualifiers while replacing their old feature tables with the new annotation.
+The installed command is `pga2`.
 
-The command-line interface is built with Click and Rich. It has one direct command surface, `pga2 [OPTIONS]`; the older `pga2 annotate` prefix remains accepted for compatibility.
+## Install
 
-## Requirements
+Requirements:
 
 - Python 3.12 or newer
 - [uv](https://docs.astral.sh/uv/)
 - BLAST+ executables: `makeblastdb`, `blastn`, and `tblastn`
-
-PGA2 is not tied to the BLAST binaries stored in this repository. Install BLAST+ using the package manager or distribution appropriate for your operating system. The files under `validation/blast` are Windows validation assets only; they are not a runtime requirement for other platforms.
-
-## Install
 
 ```bash
 uv sync
 uv run pga2 --help
 ```
 
-The project uses a flat `src` module layout and installs the `pga2` command. `uv sync` creates the development environment from `pyproject.toml` and `uv.lock`.
+BLAST+ is not bundled with pyPGA2. Install it for your operating system, then either expose its executables through `PATH` or provide their directory with `--blast-dir`.
+
+## Reference Choice
+
+`-r` accepts either a directory of reference GenBank files or one of two bundled aliases. Each alias selects one concrete plastome reference; neither is a general database of all plants in that group.
+
+| `-r` value | Bundled file | Organism | Accession | Length |
+| --- | --- | --- | --- | --- |
+| `ang` | `src/reference/angiosperms/Amborella_trichopoda.gb` | *Amborella trichopoda* | AJ506156.2 | 162,686 bp |
+| `gym` | `src/reference/gymnosperms/Zamia_furfuracea.gb` | *Zamia furfuracea* | JX416857.1 | 164,953 bp |
+
+Use a custom reference directory whenever a taxonomically closer plastome is available:
+
+```bash
+uv run pga2 -r path/to/reference_genbank -t path/to/targets
+```
+
+The aliases are useful starting points when running from this project source tree:
+
+```bash
+uv run pga2 -r ang -t targets
+uv run pga2 -r gym -t targets
+```
+
+## Target Input
+
+`-t` accepts a directory containing FASTA or GenBank files. Extensions are case-insensitive.
+
+| Input | Processing |
+| --- | --- |
+| FASTA (`.fa`, `.fas`, `.fasta`, `.fsa`) | One target per file. For compatibility with PGA v2, a multi-record FASTA uses its final record. |
+| GenBank (`.gb`, `.gbf`, `.gbk`, `.genbank`) | Every record is reannotated independently. Its sequence, meaningful record metadata, and `source` qualifiers are retained; its old feature table is replaced. |
+
+For GenBank reannotation, pyPGA2 transfers non-empty description, accession/version, keywords, source, organism, taxonomy, references, comments, database links, and source qualifiers. The new output topology is always controlled by `--form`.
 
 ## BLAST Configuration
 
-PGA2 resolves each executable independently in this order:
+Executables are resolved independently in this order:
 
-1. A dedicated environment variable (`PGA2_MAKEBLASTDB`, `PGA2_BLASTN`, or `PGA2_TBLASTN`)
-2. The matching standard variable (`MAKEBLASTDB`, `BLASTN`, or `TBLASTN`)
-3. A directory supplied with `--blast-dir`
+1. `PGA2_MAKEBLASTDB`, `PGA2_BLASTN`, and `PGA2_TBLASTN`
+2. `MAKEBLASTDB`, `BLASTN`, and `TBLASTN`
+3. `--blast-dir`
 4. `PATH`
 
-If no executable can be found, PGA2 stops before annotation and reports the missing tools together with the configuration options to use.
-
-Using an existing BLAST+ installation through `PATH`:
+For example:
 
 ```bash
 export PATH="/opt/ncbi-blast/bin:$PATH"
-uv run pga2 -r reference -t target --preflight
+uv run pga2 -r ang -t targets --preflight
 ```
 
 ```powershell
 $env:Path = "C:\Program Files\NCBI\blast-2.17.0+\bin;$env:Path"
-uv run pga2 -r reference -t target --preflight
+uv run pga2 -r ang -t targets --preflight
 ```
 
 ```powershell
-uv run pga2 `
-  -r reference `
-  -t target `
-  --blast-dir "C:\Program Files\NCBI\blast-2.17.0+\bin"
+uv run pga2 -r ang -t targets --blast-dir "C:\Program Files\NCBI\blast-2.17.0+\bin"
 ```
 
-The directory form accepts both Windows `.exe` names and POSIX extensionless names.
+`--blast-dir` accepts both Windows `.exe` names and POSIX extensionless executable names.
 
 ## Run
 
-Validate inputs without running BLAST:
+Validate reference, targets, and BLAST discovery without running searches:
 
 ```bash
-uv run pga2 -r validation/angiosperms/reference -t validation/angiosperms/target --preflight
+uv run pga2 -r ang -t targets --preflight
 ```
 
-Annotate targets:
+Annotate and write GenBank results:
 
 ```bash
-uv run pga2 \
-  -r reference \
-  -t target \
-  -o results
+uv run pga2 -r ang -t targets -o results
 ```
 
-For compatibility with earlier development builds, the optional `annotate` prefix is accepted but unnecessary:
+An existing output directory is announced in the Rich terminal UI, then replaced atomically only after all target records complete successfully. A failed run leaves the old output untouched.
 
-```bash
-uv run pga2 annotate -r reference -t target -o results
-```
-
-Rich output includes a preflight summary, query-group counts, progress status, completion summary, and actionable errors. An existing output directory is replaced atomically after a successful run, with a visible warning before annotation begins.
+`pga2 annotate ...` remains accepted for compatibility, but `annotate` is unnecessary.
 
 ## Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-r`, `--reference` | required | Reference GenBank directory |
+| `-r`, `--reference` | required | Reference GenBank directory, `ang`, or `gym` |
 | `-t`, `--target` | required | Target FASTA or GenBank directory |
-| `-i`, `--ir` | `1000` | Minimum inverted-repeat length |
-| `-p`, `--pidentity` | `40` | Legacy protein identity setting |
+| `-i`, `--ir` | `1000` | Minimum inverted-repeat length in bp |
+| `-p`, `--pidentity` | `40` | Legacy TBLASTN protein identity setting |
 | `-l`, `--link` | `Y` | Link `rps12` exons |
 | `-d`, `--redundancy` | `N` | Retain redundant or pseudogene CDS candidates |
-| `-q`, `--qcoverage` | `0.5,2.0` | Query-coverage range |
+| `-q`, `--qcoverage` | `0.5,2.0` | Query-coverage warning and filtering range |
 | `-o`, `--out` | `gb` | Output directory |
-| `-f`, `--form` | `circular` | Genome topology |
+| `-f`, `--form` | `circular` | Output topology |
 | `-w`, `--warning` | `warning` | Warning-log prefix |
 | `--blast-dir` | automatic | BLAST+ directory |
-| `--preflight` | off | Validate and summarize inputs only |
+| `--preflight` | off | Validate and summarize without BLAST searches |
 
-For strict PGA v2 compatibility, `--pidentity` retains the historical behavior of the Perl script: its supplied value is accepted but the effective threshold remains 40 because the legacy implementation reads a different option key.
+For PGA v2 compatibility, `--pidentity` accepts a value but the effective threshold remains the Perl implementation's historical value of 40.
 
-## Validation
-
-The checked-in `validation` data contains Rosa, gymnosperm, BLAST, and Perl compatibility assets. The Perl oracle is optional and can be supplied by the system environment:
-
-```powershell
-$env:PGA2_PERL_EXE = "C:\path\to\perl.exe"
-```
-
-Run the Python test suite and lint:
+## Development Validation
 
 ```bash
 uv run pytest -q
-uv run ruff check src tests validation/edge_cases/build.py
+uv run ruff check src tests
 ```
 
-Run a Perl/Python semantic comparison:
+The optional Perl/Python parity runner compares GenBank semantics and warning logs using reference and target directories supplied by the caller:
 
 ```bash
-uv run python tests/parity_runner.py \
-  --reference validation/angiosperms/reference \
-  --target validation/angiosperms/target \
-  --matrix
+uv run python tests/parity_runner.py --reference reference --target targets --matrix
 ```
 
-The parity runner is also implemented with Click and Rich. Use `--interactions` for targeted option combinations.
+Set `PGA2_PERL_EXE` to select a system Perl executable when it is not available on `PATH`.
 
-Rare-boundary fixtures are maintained under `validation/edge_cases`:
-
-```bash
-uv run python validation/edge_cases/build.py
-uv run python tests/parity_runner.py \
-  --reference validation/edge_cases/origin_rotation/reference \
-  --target validation/edge_cases/origin_rotation/target
-```
-
-## Project Layout
+## Layout
 
 ```text
-src/          Flat production modules
-tests/        Unit, integration, and parity tests
-validation/   Real-data fixtures, BLAST assets, and Perl oracle
+src/          Production modules and bundled reference GenBank records
+tests/        Self-contained unit and integration tests
+validation/   Optional local BLAST, Perl, and comparison assets
 ```
 
 ## License
 
-PGA2 retains the GPL-3.0 license and credits the PGA v2.0 implementation by Xiao-Jian Qu.
+pyPGA2 retains the GPL-3.0 license and credits the PGA v2.0 implementation by Xiao-Jian Qu.
