@@ -179,11 +179,20 @@ def _legacy_coverage_length(location: object) -> int:
     return max(0, int(location.end) - int(location.start) - 1)
 
 
-def _map_location(location: object, repeat: InvertedRepeat, *, from_first: bool) -> object:
+def _map_location(
+    location: object,
+    repeat: InvertedRepeat,
+    *,
+    from_first: bool,
+    sequence_length: int,
+) -> object:
     """Translate a simple or compound location into the opposite IR copy."""
     if isinstance(location, CompoundLocation):
         return CompoundLocation(
-            [_map_location(part, repeat, from_first=from_first) for part in location.parts],
+            [
+                _map_location(part, repeat, from_first=from_first, sequence_length=sequence_length)
+                for part in location.parts
+            ],
             operator=location.operator,
         )
     mapped_start, mapped_end = repeat.map_interval(
@@ -192,7 +201,20 @@ def _map_location(location: object, repeat: InvertedRepeat, *, from_first: bool)
         from_first=from_first,
     )
     strand = None if location.strand is None else -location.strand
-    return SimpleLocation(mapped_start - 1, mapped_end, strand=strand)
+    start = mapped_start - 1
+    end = mapped_end
+    if end <= 0:
+        start += sequence_length
+        end += sequence_length
+    elif start < 0:
+        return CompoundLocation(
+            [
+                SimpleLocation(start + sequence_length, sequence_length, strand=strand),
+                SimpleLocation(0, end, strand=strand),
+            ],
+            operator="join",
+        )
+    return SimpleLocation(start, end, strand=strand)
 
 
 def _resolution_key(feature: ResolvedFeature) -> tuple[str, str, str, str | None]:
@@ -507,9 +529,25 @@ class AnnotationResolver:
             return None
         start, end = int(outer.start) + 1, int(outer.end)
         if self.inverted_repeat.contains_first(start, end):
-            mapped = [_map_location(part, self.inverted_repeat, from_first=True) for part in parts]
+            mapped = [
+                _map_location(
+                    part,
+                    self.inverted_repeat,
+                    from_first=True,
+                    sequence_length=len(self.target.sequence),
+                )
+                for part in parts
+            ]
         elif self.inverted_repeat.contains_second(start, end):
-            mapped = [_map_location(part, self.inverted_repeat, from_first=False) for part in parts]
+            mapped = [
+                _map_location(
+                    part,
+                    self.inverted_repeat,
+                    from_first=False,
+                    sequence_length=len(self.target.sequence),
+                )
+                for part in parts
+            ]
         else:
             return None
         return mapped if all(isinstance(part, SimpleLocation) for part in mapped) else None

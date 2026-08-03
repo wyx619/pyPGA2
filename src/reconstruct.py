@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from Bio.SeqFeature import SeqFeature, SimpleLocation
+from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
 from annotation import ResolvedFeature, resolve_annotations
@@ -32,7 +32,21 @@ def _feature_from_resolution(resolved: ResolvedFeature) -> SeqFeature:
     return SeqFeature(location=resolved.location, type=resolved.feature_type, qualifiers=qualifiers)
 
 
-def _repeat_features(repeat: InvertedRepeat) -> list[SeqFeature]:
+def _repeat_features(repeat: InvertedRepeat, sequence_length: int) -> list[SeqFeature]:
+    if repeat.second_start < 1:
+        # A negative second start is the internal one-based offset used for a
+        # repeat copy that wraps from the end of the circular molecule to 1.
+        # GenBank represents that interval as two joined locations.
+        wrap_start = sequence_length + repeat.second_start
+        second_location: object = CompoundLocation(
+            [
+                SimpleLocation(0, repeat.second_end, strand=-1),
+                SimpleLocation(wrap_start - 1, sequence_length, strand=-1),
+            ],
+            operator="join",
+        )
+    else:
+        second_location = SimpleLocation(repeat.second_start - 1, repeat.second_end, strand=-1)
     return [
         SeqFeature(
             location=SimpleLocation(repeat.first_start - 1, repeat.first_end, strand=1),
@@ -40,7 +54,7 @@ def _repeat_features(repeat: InvertedRepeat) -> list[SeqFeature]:
             qualifiers={"note": ["inverted repeat B"], "rpt_type": ["inverted"]},
         ),
         SeqFeature(
-            location=SimpleLocation(repeat.second_start - 1, repeat.second_end, strand=-1),
+            location=second_location,
             type="repeat_region",
             qualifiers={"note": ["inverted repeat A"], "rpt_type": ["inverted"]},
         ),
@@ -114,7 +128,7 @@ def reconstruct_record(
             features.append(feature)
             emitted.add(key)
     if inverted_repeat is not None:
-        features = _repeat_features(inverted_repeat) + features
+        features = _repeat_features(inverted_repeat, len(record)) + features
     record.features.extend(_sort_features(features))
     return AnnotationResult(
         target=target,
