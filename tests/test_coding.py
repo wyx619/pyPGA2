@@ -1,13 +1,14 @@
 ﻿from pathlib import Path
 
 from Bio.Seq import Seq
-from Bio.SeqFeature import SeqFeature, SimpleLocation
+from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
 from coding import (
     recover_exon_location,
     recover_nucleotide_location,
     recover_single_exon_cds_location,
+    recover_spliced_cds_parts,
 )
 from hits import MatchedFeature
 from models import BlastHit, ReferenceFeature, TargetSequence
@@ -147,6 +148,33 @@ def test_repetitive_alignment_does_not_count_all_optimal_paths() -> None:
 
     assert int(location.start) >= 0
     assert int(location.end) <= len(target.sequence)
+
+
+def test_missing_exon_uses_oriented_hsp_when_gene_boundary_is_unavailable() -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target"))
+    source_location = CompoundLocation(
+        [SimpleLocation(0, 30, strand=1), SimpleLocation(100, 130, strand=1)],
+        operator="join",
+    )
+    reference = ReferenceFeature(
+        name="petB",
+        kind="CDS",
+        record_id="reference",
+        location=source_location.parts[0],
+        sequence=Seq("M" * 10),
+        query_kind="protein_exon",
+        nucleotide_sequence=Seq("A" * 30),
+        exon_number=1,
+        source_feature=SeqFeature(source_location, type="CDS"),
+    )
+    match = MatchedFeature(
+        reference,
+        BlastHit(reference.query_id, "target", 99.0, 30, 0, 0, 1, 10, 20, 49, 0.0, 100.0),
+    )
+
+    parts = recover_spliced_cds_parts(target, [match])
+
+    assert parts == [SimpleLocation(19, 49, strand=1), SimpleLocation(20, 50, strand=1)]
 
 
 

@@ -738,6 +738,15 @@ def recover_spliced_cds_parts(
     matches_by_number = {
         match.reference.exon_number: match for match in exon_matches if match.reference.exon_number is not None
     }
+    if outer_location is None and matches_by_number:
+        hsp_locations = [_fallback_hit_location(match) for match in exon_matches]
+        strands = {location.strand for location in hsp_locations}
+        if len(strands) == 1 and next(iter(strands)) in {-1, 1}:
+            outer_location = SimpleLocation(
+                min(int(location.start) for location in hsp_locations),
+                max(int(location.end) for location in hsp_locations),
+                strand=next(iter(strands)),
+            )
     complete_location = recover_complete_cds_location(target, complete_match) if complete_match is not None else None
     return _SplicedCdsRecovery(
         target,

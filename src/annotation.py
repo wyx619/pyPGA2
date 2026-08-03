@@ -18,6 +18,7 @@ from Bio.SeqFeature import CompoundLocation, SimpleLocation
 from coding import (
     CANONICAL_START_CODONS,
     is_complete_cds_sequence,
+    recover_complete_cds_location,
     recover_hsp_location,
     recover_nucleotide_location,
     recover_rna_location,
@@ -333,8 +334,6 @@ class AnnotationResolver:
         evidence: LocusEvidence,
         exon_matches: tuple[MatchedFeature, ...],
     ) -> list[ResolvedFeature]:
-        gene_match = next(iter(evidence.gene_matches), None)
-        outer_hint = recover_nucleotide_location(self.target, gene_match) if gene_match is not None else None
         complete_match = next(
             (
                 match
@@ -346,6 +345,14 @@ class AnnotationResolver:
             ),
             None,
         )
+        gene_match = next(iter(evidence.gene_matches), None)
+        outer_hint = recover_nucleotide_location(self.target, gene_match) if gene_match is not None else None
+        if outer_hint is None and complete_match is not None:
+            outer_hint = recover_complete_cds_location(self.target, complete_match)
+        if outer_hint is None:
+            exon_hsp_locations = [recover_hsp_location(match) for match in exon_matches]
+            if exon_hsp_locations and all(location.strand in {-1, 1} for location in exon_hsp_locations):
+                outer_hint = _outer_location(exon_hsp_locations)
         parts = recover_spliced_cds_parts(
             self.target,
             list(exon_matches),
