@@ -6,7 +6,7 @@ from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
 import annotation
-from annotation import LocusEvidence, resolve_annotations
+from annotation import LocusEvidence, _translated_intron_has_stop, resolve_annotations
 from config import AnnotationConfig
 from hits import MatchedFeature
 from models import BlastHit, ReferenceFeature, TargetSequence
@@ -168,6 +168,36 @@ def test_qcoverage_uses_perl_strict_open_bounds(length: int, accepted: bool) -> 
     resolver = annotation.AnnotationResolver(target, config)
 
     assert resolver._coverage_in_range(SimpleLocation(0, length, strand=1), 300) is accepted
+
+
+def test_spliced_cds_rejects_exons_separated_by_legacy_limit(monkeypatch) -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 10_000), id="target"))
+    source = SeqFeature(
+        CompoundLocation([SimpleLocation(0, 30, strand=1), SimpleLocation(100, 130, strand=1)], operator="join"),
+        type="CDS",
+    )
+    references = [
+        ReferenceFeature("far", "CDS", "reference", part, Seq("M" * 10), "protein_exon", exon_number=index, source_feature=source)
+        for index, part in enumerate(source.location.parts, start=1)
+    ]
+    evidence = LocusEvidence.from_matches("far", [_match(reference, 101, 130) for reference in references])
+    resolver = annotation.AnnotationResolver(target, AnnotationConfig(Path("reference"), Path("target"), Path("out"), Path("blast")), warnings=[])
+    monkeypatch.setattr(
+        annotation,
+        "recover_spliced_cds_parts",
+        lambda *args, **kwargs: [SimpleLocation(100, 130, strand=1), SimpleLocation(4_100, 4_130, strand=1)],
+    )
+
+    assert resolver._resolve_locus(evidence) == []
+    assert resolver.warnings == ["Warning: far (positive one-intron PCG) has not been annotated due to two far exons!"]
+
+
+def test_negative_intron_without_stop_is_classified_as_lost() -> None:
+    first = SimpleLocation(20, 30, strand=-1)
+    second = SimpleLocation(10, 15, strand=-1)
+
+    assert not _translated_intron_has_stop("A" * 40, first, second)
+    assert _translated_intron_has_stop("A" * 15 + "ATTA" + "A" * 21, first, second)
 
 
 

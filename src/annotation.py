@@ -161,10 +161,41 @@ def _lost_single_intron(parts: list[SimpleLocation]) -> bool:
     return int(parts[0].start) <= int(parts[1].end)
 
 
+def _lost_intron_index(parts: list[SimpleLocation]) -> int | None:
+    """Return the first contiguous junction in coding-order parts."""
+    for index in range(len(parts) - 1):
+        first, second = parts[index], parts[index + 1]
+        if first.strand != second.strand or first.strand not in {-1, 1}:
+            continue
+        if first.strand > 0 and int(second.start) <= int(first.end):
+            return index
+        if first.strand < 0 and int(first.start) <= int(second.end):
+            return index
+    return None
+
+
+def _translated_intron_has_stop(sequence: str, first: SimpleLocation, second: SimpleLocation) -> bool:
+    """Apply PGA's negative-strand intron translation check."""
+    if first.strand != -1 or second.strand != -1:
+        return True
+    low, high = int(second.end) + 1, int(first.start) - 1
+    if high < low:
+        return False
+    intron = str(Seq(sequence[low - 1 : high]).reverse_complement())
+    return any(
+        len(intron[offset : offset + 3]) == 3
+        and str(Seq(intron[offset : offset + 3]).translate(table=11)) == "*"
+        for offset in range(0, len(intron), 3)
+    )
 def _location_length(location: object) -> int:
     if isinstance(location, CompoundLocation):
         return sum(int(part.end) - int(part.start) for part in location.parts)
     return int(location.end) - int(location.start)
+
+
+def _outer_span(parts: list[SimpleLocation]) -> int:
+    """Return the genomic span PGA uses when rejecting distant exon pairs."""
+    return max(int(part.end) for part in parts) - min(int(part.start) for part in parts)
 
 
 def _legacy_coverage_length(location: object) -> int:
@@ -367,6 +398,11 @@ class AnnotationResolver:
             ),
             None,
         )
+        if complete_match is not None and complete_match.hit.alignment_length < 15:
+            self._warning_once(
+                f"Warning: {evidence.name} has not been annotated due to low similarity with reference!"
+            )
+            return []
         gene_match = next(iter(evidence.gene_matches), None)
         outer_hint = recover_nucleotide_location(self.target, gene_match) if gene_match is not None else None
         if outer_hint is None and complete_match is not None:
@@ -384,6 +420,63 @@ class AnnotationResolver:
         if not parts:
             return []
         outer = _outer_location(parts)
+        if _outer_span(parts) >= 4_000:
+            direction = "positive" if outer.strand == 1 else "negative"
+            intron_word = "one-intron" if len(parts) == 2 else "two-intron"
+            self._warning_once(
+                f"Warning: {evidence.name} ({direction} {intron_word} PCG) "
+                "has not been annotated due to two far exons!"
+            )
+            # For a rejected three-exon reconstruction PGA keeps the middle
+            # exon as a stand-alone remnant.  A partial complete-CDS HSP is
+            # considered only when no such exon evidence exists.
+            remnant = self._distant_three_exon_remnant(exon_matches)
+            if remnant is not None:
+                return [
+                    ResolvedFeature(evidence.name, "gene", remnant),
+                    ResolvedFeature(evidence.name, "CDS", remnant, evidence.product),
+                ]
+            fallback = recover_complete_cds_location(self.target, complete_match)
+            if fallback is None:
+                return []
+            reference_length = len(complete_match.reference.nucleotide_sequence or complete_match.reference.sequence) if complete_match else 0
+            if not self._accept_with_coverage_warning(
+                fallback,
+                reference_length,
+                name=evidence.name,
+                label=f"{direction} no-intron PCG",
+                allow_redundant=True,
+            ):
+                return []
+            repeat_eligible = is_complete_cds_sequence(fallback.extract(self.target.sequence))
+            return [
+                ResolvedFeature(evidence.name, "gene", fallback, repeat_eligible=repeat_eligible),
+                ResolvedFeature(evidence.name, "CDS", fallback, evidence.product, repeat_eligible),
+            ]
+        lost_index = _lost_intron_index(parts)
+        if len(parts) == 3 and lost_index is None:
+            for index in range(2):
+                first, second = parts[index], parts[index + 1]
+                if (
+                    first.strand == second.strand == -1
+                    and not _translated_intron_has_stop(str(self.target.sequence).upper(), first, second)
+                ):
+                    lost_index = index
+                    break
+        if len(parts) == 3 and lost_index is not None:
+            # PGA merges only the contiguous pair; the remaining exon is
+            # retained as a second component of the recovered CDS.
+            pair = _outer_location(parts[lost_index : lost_index + 2])
+            retained = [pair, parts[2]] if lost_index == 0 else [parts[0], pair]
+            outer = _outer_location(retained)
+            direction = "positive" if outer.strand == 1 else "negative"
+            self._warning_once(
+                f"Warning: {evidence.name} ({direction} two-intron PCG) lost intron {lost_index + 1}!"
+            )
+            return [
+                ResolvedFeature(evidence.name, "gene", outer),
+                ResolvedFeature(evidence.name, "CDS", CompoundLocation(retained, operator="join"), evidence.product),
+            ]
         lost_intron = _lost_single_intron(parts)
         cds_location: object = outer if lost_intron else CompoundLocation(parts, operator="join")
         source = exon_matches[0].reference.source_feature
@@ -409,6 +502,27 @@ class AnnotationResolver:
             ResolvedFeature(evidence.name, "CDS", cds_location, evidence.product, repeat_eligible),
         ]
 
+    def _distant_three_exon_remnant(
+        self,
+        exon_matches: tuple[MatchedFeature, ...],
+    ) -> SimpleLocation | None:
+        """Recover PGA's middle-exon remnant for a rejected three-exon CDS."""
+        source = exon_matches[0].reference.source_feature
+        if source is None or not isinstance(source.location, CompoundLocation) or len(source.location.parts) != 3:
+            return None
+        middle = next((match for match in exon_matches if match.reference.exon_number == 2), None)
+        if middle is None:
+            return None
+        location = recover_hsp_location(middle)
+        if location.strand == 1:
+            start = int(location.start) - (middle.hit.query_start - 1) * 3
+            if start < 0:
+                return None
+            return SimpleLocation(start, int(location.end), strand=1)
+        if location.strand == -1:
+            return SimpleLocation(int(location.start), int(location.end) + 1, strand=-1)
+        return None
+
     def _shared_exon_match(self, evidence: LocusEvidence) -> MatchedFeature | None:
         """Use the independent short CDS HSP as the trans-spliced shared exon."""
         candidates = [
@@ -432,10 +546,25 @@ class AnnotationResolver:
         if shared_match is None:
             return []
         shared_exon = recover_hsp_location(shared_match)
+        shared_reference_length = len(shared_match.reference.nucleotide_sequence or shared_match.reference.sequence)
+        direction = "positive" if shared_exon.strand == 1 else "negative"
+        if not self._accept_with_coverage_warning(
+            shared_exon,
+            shared_reference_length,
+            name=evidence.name,
+            label=f"{direction} no-intron PCG",
+            allow_redundant=True,
+        ):
+            return []
         resolved: list[ResolvedFeature] = []
         for group in evidence.cds_groups:
             parts = recover_spliced_cds_parts(self.target, list(group))
             if not parts:
+                continue
+            # PGA links a trans-spliced shared exon only to a tail in the
+            # same coding direction.  Mixed-orientation HSPs are independent
+            # evidence, not a valid rps12-style transcript.
+            if any(part.strand != shared_exon.strand for part in parts):
                 continue
             tail_outer = _outer_location(parts)
             resolved.extend(
@@ -525,9 +654,28 @@ class AnnotationResolver:
         parts: list[SimpleLocation],
         outer: SimpleLocation,
     ) -> list[SimpleLocation] | None:
+        start, end = int(outer.start) + 1, int(outer.end)
+        sequence = str(self.target.sequence).upper()
+        genomic = sequence[int(outer.start) : int(outer.end)]
+        reverse_copy = str(Seq(genomic).reverse_complement())
+        cursor = 0
+        while reverse_copy:
+            position = sequence.find(reverse_copy, cursor)
+            if position < 0:
+                break
+            cursor = position + 1
+            candidate_start, candidate_end = position, position + len(reverse_copy)
+            if candidate_end <= int(outer.start) or candidate_start >= int(outer.end):
+                return [
+                    SimpleLocation(
+                        candidate_start + int(outer.end) - int(part.end),
+                        candidate_start + int(outer.end) - int(part.start),
+                        strand=-part.strand if part.strand is not None else None,
+                    )
+                    for part in parts
+                ]
         if self.inverted_repeat is None:
             return None
-        start, end = int(outer.start) + 1, int(outer.end)
         if self.inverted_repeat.contains_first(start, end):
             mapped = [
                 _map_location(
@@ -558,10 +706,18 @@ class AnnotationResolver:
             if len(group) < 2:
                 continue
             parts = [_full_nucleotide_query_location(match) for match in group]
+            outer = _outer_location(parts)
+            if _outer_span(parts) >= 3_000:
+                direction = "positive" if outer.strand == 1 else "negative"
+                self._warning_once(
+                    f"Warning: {evidence.name} ({direction} one-intron tRNA) "
+                    "has not been annotated due to two far exons!"
+                )
+                continue
             location = CompoundLocation(parts, operator="join")
             resolved.extend(
                 (
-                    ResolvedFeature(evidence.name, "gene", _outer_location(parts)),
+                    ResolvedFeature(evidence.name, "gene", outer),
                     ResolvedFeature(evidence.name, evidence.rna_kind or "tRNA", location, evidence.product),
                 )
             )

@@ -5,6 +5,7 @@ from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
 from coding import (
+    _trailing_anchor,
     recover_exon_location,
     recover_nucleotide_location,
     recover_single_exon_cds_location,
@@ -12,6 +13,10 @@ from coding import (
 )
 from hits import MatchedFeature
 from models import BlastHit, ReferenceFeature, TargetSequence
+
+
+def test_trailing_anchor_keeps_the_final_nine_mer() -> None:
+    assert _trailing_anchor("ABCDEFGHIJK", 9, 9) == "CDEFGHIJK"
 
 
 def _match(
@@ -175,8 +180,6 @@ def test_missing_exon_uses_oriented_hsp_when_gene_boundary_is_unavailable() -> N
     parts = recover_spliced_cds_parts(target, [match])
 
     assert parts == [SimpleLocation(19, 49, strand=1), SimpleLocation(20, 50, strand=1)]
-
-
 
 
 
