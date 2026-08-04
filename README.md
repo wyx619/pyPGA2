@@ -17,6 +17,14 @@ uv sync
 uv run pga2 --help
 ```
 
+For an installed release, install the distribution with your preferred Python
+package manager and run the `pga2` command directly:
+
+```bash
+uv tool install pyPGA2
+pga2 --help
+```
+
 BLAST+ is not bundled with pyPGA2. Install it for your operating system, then either expose its executables through `PATH` or provide their directory with `--blast-dir`.
 
 ## Reference Choice

@@ -45,3 +45,7 @@ py-modules = [
     "reference",
     "writer",
 ]
+
+[tool.setuptools.data-files]
+"reference/angiosperms" = ["src/reference/angiosperms/Amborella_trichopoda.gb"]
+"reference/gymnosperms" = ["src/reference/gymnosperms/Zamia_furfuracea.gb"]

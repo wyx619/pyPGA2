@@ -26,6 +26,18 @@ REFERENCE_ALIASES = {
 }
 
 
+def _bundled_reference_directory(group: str) -> Path:
+    """Locate a bundled reference in a source checkout or installed runtime."""
+    candidates = (
+        Path(__file__).resolve().parent / "reference" / group,
+        Path(sys.prefix) / "reference" / group,
+    )
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    raise click.UsageError(f"Bundled reference is unavailable: {group}")
+
+
 def _annotation_options() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Attach the shared PGA v2 option surface to a Click command."""
 
@@ -156,9 +168,7 @@ def _configuration(options: dict[str, Any]) -> AnnotationConfig:
         raise click.UsageError(f"Missing required option(s): {', '.join(missing)}")
     alias = str(reference_dir).casefold()
     if alias in REFERENCE_ALIASES:
-        reference_dir = (
-            Path(__file__).resolve().parent / "reference" / REFERENCE_ALIASES[alias]
-        )
+        reference_dir = _bundled_reference_directory(REFERENCE_ALIASES[alias])
     return AnnotationConfig(
         reference_dir=reference_dir,
         target_dir=target_dir,

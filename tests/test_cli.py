@@ -2,6 +2,7 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
+import cli as cli_module
 from cli import _configuration, cli, main
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -115,3 +116,16 @@ def test_reference_aliases_resolve_to_bundled_reference_directories() -> None:
 
     assert ang.reference_dir == PROJECT_DIR / "src" / "reference" / "angiosperms"
     assert gym.reference_dir == PROJECT_DIR / "src" / "reference" / "gymnosperms"
+
+
+def test_installed_reference_aliases_fall_back_to_runtime_data(
+    tmp_path: Path, monkeypatch
+) -> None:
+    reference = tmp_path / "reference" / "angiosperms"
+    reference.mkdir(parents=True)
+    monkeypatch.setattr(
+        cli_module, "__file__", str(tmp_path / "site-packages" / "cli.py")
+    )
+    monkeypatch.setattr(cli_module.sys, "prefix", str(tmp_path))
+
+    assert cli_module._bundled_reference_directory("angiosperms") == reference
