@@ -709,10 +709,12 @@ class _SplicedCdsRecovery:
         return self._restore_negative_phase_one_terminal(
             self._preserve_short_terminal_hsp_boundary(
                 self._restore_negative_missing_first_terminal_stop(
-                    self._restore_positive_terminal_stop_after_hsp(
-                        self._restore_positive_first_start_from_partial_complete_hsp(
-                            self._restore_terminal_boundary(
-                                self._preserve_hsp_five_prime_boundary(self._restore_reference_phase(parts))
+                    self._restore_negative_missing_short_first_exon(
+                        self._restore_positive_terminal_stop_after_hsp(
+                            self._restore_positive_first_start_from_partial_complete_hsp(
+                                self._restore_terminal_boundary(
+                                    self._preserve_hsp_five_prime_boundary(self._restore_reference_phase(parts))
+                                )
                             )
                         )
                     )
@@ -840,6 +842,30 @@ class _SplicedCdsRecovery:
                 return [parts[0], corrected]
         return parts
 
+    def _restore_negative_missing_short_first_exon(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Locate a missing short negative first exon by its reference sequence."""
+        if len(parts) != 2 or len(self.source_parts) != 2 or 1 in self.matches_by_number:
+            return parts
+        terminal_match = self.matches_by_number.get(2)
+        if terminal_match is None or self.complete_match is None or parts[0].strand != -1:
+            return parts
+        first_length = int(self.source_parts[0].end) - int(self.source_parts[0].start)
+        complete_sequence = self.complete_match.reference.nucleotide_sequence
+        if not 0 < first_length < 60 or complete_sequence is None:
+            return parts
+        first_reference = str(complete_sequence[:first_length]).upper()
+        if len(first_reference) != first_length:
+            return parts
+        hsp = _fallback_hit_location(terminal_match)
+        sequence = str(self.target.sequence).upper()
+        search_start = max(0, int(hsp.end) - 60)
+        search_end = min(len(sequence), int(hsp.end) + 9_000)
+        candidate = sequence.find(_reverse_complement(first_reference), search_start, search_end)
+        if candidate < 0:
+            return parts
+        corrected = SimpleLocation(candidate, candidate + first_length, strand=-1)
+        return [corrected, parts[1]]
+
     def _restore_positive_first_start_from_partial_complete_hsp(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
         """Port PGA's upstream start scan for a conflicting partial CDS HSP."""
         if len(parts) != 2 or self.complete_match is None:
@@ -868,7 +894,10 @@ class _SplicedCdsRecovery:
             ),
             default=None,
         )
-        if candidate is None:
+        if candidate is None or not any(
+            sequence[position : position + 3] in CANONICAL_STOP_CODONS
+            for position in range(max(0, candidate - 60), candidate, 3)
+        ):
             return parts
         corrected = SimpleLocation(candidate, int(initial.end), strand=1)
         return [corrected, *parts[1:]]

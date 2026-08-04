@@ -945,7 +945,23 @@ class AnnotationResolver:
                 and gene_location.strand in {-1, 1}
                 and any(part.strand != gene_location.strand for part in parts)
             )
-            if inconsistent_parts or _outer_span(parts) >= 3_000:
+            exon_outside_gene = (
+                gene_location is not None
+                and any(
+                    int(part.start) < int(gene_location.start) or int(part.end) > int(gene_location.end)
+                    for part in parts
+                )
+            )
+            partial_gene_boundary_witness = (
+                gene_match is not None
+                and gene_match.hit.query_start > 1
+                and gene_match.hit.alignment_length < 500
+            )
+            if _outer_span(parts) >= 3_000 and not inconsistent_parts:
+                # Same-strand exon HSPs separated by several kilobases are
+                # unrelated evidence in PGA's intron-containing tRNA path.
+                continue
+            if inconsistent_parts or (exon_outside_gene and partial_gene_boundary_witness):
                 fallback = self._spliced_rna_boundary_fallback(gene_location)
                 if fallback is not None:
                     fallback_outer, fallback_parts = fallback
