@@ -6,7 +6,7 @@ from Bio.Seq import Seq
 from Bio.SeqFeature import SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
-from pga_io import InputError, normalize_identifier, read_targets
+from pga_io import InputError, discover_target_files, normalize_identifier, read_targets
 
 
 def test_read_targets_uses_the_last_record_of_a_multirecord_fasta(tmp_path: Path) -> None:
@@ -18,6 +18,16 @@ def test_read_targets_uses_the_last_record_of_a_multirecord_fasta(tmp_path: Path
 
     assert [target.name for target in targets] == ["sample"]
     assert [str(target.sequence) for target in targets] == ["GGTT"]
+
+
+def test_target_discovery_ignores_nested_directories(tmp_path: Path) -> None:
+    direct = tmp_path / "direct.fasta"
+    direct.write_text(">direct\nATGC\n", encoding="ascii")
+    archived = tmp_path / "archived"
+    archived.mkdir()
+    (archived / "old.fasta").write_text(">old\nATGC\n", encoding="ascii")
+
+    assert discover_target_files(tmp_path) == [direct]
 
 
 def test_read_targets_rejects_invalid_nucleotide(tmp_path: Path) -> None:

@@ -35,13 +35,17 @@ class InputError(ValueError):
 
 
 def discover_files(directory: Path, suffixes: frozenset[str]) -> list[Path]:
-    """Return matching files recursively in deterministic path order."""
+    """Return matching direct children in deterministic path order.
+
+    An input directory defines one annotation batch. Ignoring nested folders
+    keeps archived targets and earlier output directories out of a new run.
+    """
     if not directory.exists():
         raise InputError(f"Input directory does not exist: {directory}")
     if not directory.is_dir():
         raise InputError(f"Input path is not a directory: {directory}")
     return sorted(
-        (path for path in directory.rglob("*") if path.is_file() and path.suffix.lower() in suffixes),
+        (path for path in directory.iterdir() if path.is_file() and path.suffix.lower() in suffixes),
         key=lambda path: path.as_posix().casefold(),
     )
 

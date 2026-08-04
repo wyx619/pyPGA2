@@ -5,6 +5,7 @@ from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
 from coding import (
+    _SplicedCdsRecovery,
     _trailing_anchor,
     recover_exon_location,
     recover_nucleotide_location,
@@ -180,6 +181,36 @@ def test_missing_exon_uses_oriented_hsp_when_gene_boundary_is_unavailable() -> N
     parts = recover_spliced_cds_parts(target, [match])
 
     assert parts == [SimpleLocation(19, 49, strand=1), SimpleLocation(20, 50, strand=1)]
+
+
+def test_phase_branch_requires_a_complete_coding_sequence() -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("ATGAAATAA"), id="target"))
+    recovery = _SplicedCdsRecovery(target, (), {}, None)
+
+    assert recovery._is_complete_cds([SimpleLocation(0, 9, strand=1)])
+    assert not recovery._is_complete_cds([SimpleLocation(0, 6, strand=1)])
+
+
+def test_negative_phase_one_uses_the_nucleotide_gene_terminal_anchor() -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 2_000), id="target"))
+    source = (
+        SimpleLocation(1_000, 1_145, strand=-1),
+        SimpleLocation(500, 910, strand=-1),
+    )
+    first = _match(target, subject_start=1_451, subject_end=1_308)
+    second = _match(target, subject_start=1_047, subject_end=658, query_start=7)
+    recovery = _SplicedCdsRecovery(
+        target,
+        source,
+        {1: first, 2: second},
+        SimpleLocation(657, 1_237, strand=-1),
+    )
+
+    parts = recovery._restore_negative_phase_one_terminal(
+        [SimpleLocation(1_306, 1_451, strand=-1), SimpleLocation(597, 1_067, strand=-1)]
+    )
+
+    assert parts == [SimpleLocation(1_306, 1_451, strand=-1), SimpleLocation(657, 1_067, strand=-1)]
 
 
 

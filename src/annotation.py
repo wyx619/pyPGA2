@@ -11,12 +11,14 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum, auto
+from itertools import pairwise
 
 from Bio.Seq import Seq
 from Bio.SeqFeature import CompoundLocation, SimpleLocation
 
 from coding import (
     CANONICAL_START_CODONS,
+    CANONICAL_STOP_CODONS,
     is_complete_cds_sequence,
     recover_complete_cds_location,
     recover_hsp_location,
@@ -32,6 +34,8 @@ from config import AnnotationConfig
 from hits import MatchedFeature
 from ir import InvertedRepeat
 from models import TargetSequence
+
+_MINIMUM_CDS_LENGTH = 60
 
 
 class LocusMode(Enum):
@@ -351,6 +355,12 @@ class AnnotationResolver:
             if location is None:
                 continue
             reference_length = len(match.reference.nucleotide_sequence or "")
+            if _location_length(location) < min(_MINIMUM_CDS_LENGTH, reference_length):
+                direction = "positive" if location.strand == 1 else "negative"
+                self._warning_once(
+                    f"Warning: {evidence.name} ({direction} no-intron PCG) has not been annotated due to short length!"
+                )
+                continue
             direction = "positive" if location.strand == 1 else "negative"
             if not self._accept_with_coverage_warning(
                 location,
@@ -403,7 +413,79 @@ class AnnotationResolver:
                 f"Warning: {evidence.name} has not been annotated due to low similarity with reference!"
             )
             return []
+        source = exon_matches[0].reference.source_feature
         gene_match = next(iter(evidence.gene_matches), None)
+        if (
+            source is not None
+            and isinstance(source.location, CompoundLocation)
+            and len(source.location.parts) == 2
+            and {match.reference.exon_number for match in exon_matches} == {2}
+            and int(source.location.parts[0].end) - int(source.location.parts[0].start) >= _MINIMUM_CDS_LENGTH
+            and complete_match is not None
+            and complete_match.hit.query_start > 1
+        ):
+            # The leading exon is absent and the only complete-CDS HSP begins
+            # within the reference.  It cannot witness a start boundary, so
+            # PGA rejects this partial two-exon reconstruction.
+            return []
+        if len(exon_matches) >= 2 and source is not None and isinstance(source.location, CompoundLocation):
+            observed_numbers = {match.reference.exon_number for match in exon_matches}
+            missing = [
+                index
+                for index, part in enumerate(source.location.parts, start=1)
+                if index not in observed_numbers and int(part.end) - int(part.start) >= 60
+            ]
+            if missing:
+                missing_number = min(missing)
+                preceding = [
+                    match
+                    for match in exon_matches
+                    if match.reference.exon_number is not None and match.reference.exon_number < missing_number
+                ]
+                if preceding:
+                    retained = max(
+                        preceding,
+                        key=lambda match: (match.reference.exon_number or 0, match.hit.alignment_length, match.hit.identity),
+                    )
+                else:
+                    retained = min(
+                        exon_matches,
+                        key=lambda match: (match.reference.exon_number or 0, -match.hit.alignment_length, -match.hit.identity),
+                    )
+                location = recover_hsp_location(retained)
+                # PGA's negative missing-first-exon branch carries the
+                # one-based terminal edge one base beyond a mixed-direction
+                # protein HSP.  This is phase/topology behavior, not a locus
+                # name exception.
+                if (
+                    missing_number == 1
+                    and len(source.location.parts) >= 3
+                    and len({match.hit.subject_strand for match in exon_matches}) > 1
+                    and location.strand == -1
+                ):
+                    location = SimpleLocation(int(location.start), int(location.end) + 1, strand=-1)
+                return [
+                    ResolvedFeature(evidence.name, "gene", location),
+                    ResolvedFeature(evidence.name, "CDS", location, evidence.product),
+                ]
+        missing_first_parts = self._recover_missing_first_exon_parts(evidence, exon_matches, gene_match)
+        if missing_first_parts is not None:
+            outer = _outer_location(missing_first_parts)
+            return [
+                ResolvedFeature(evidence.name, "gene", outer),
+                ResolvedFeature(
+                    evidence.name,
+                    "CDS",
+                    CompoundLocation(missing_first_parts, operator="join"),
+                    evidence.product,
+                ),
+            ]
+        missing_first_residual = self._missing_first_exon_residual(evidence, exon_matches, gene_match)
+        if missing_first_residual is not None:
+            return [
+                ResolvedFeature(evidence.name, "gene", missing_first_residual),
+                ResolvedFeature(evidence.name, "CDS", missing_first_residual, evidence.product),
+            ]
         outer_hint = recover_nucleotide_location(self.target, gene_match) if gene_match is not None else None
         if outer_hint is None and complete_match is not None:
             outer_hint = recover_complete_cds_location(self.target, complete_match)
@@ -420,6 +502,17 @@ class AnnotationResolver:
         if not parts:
             return []
         outer = _outer_location(parts)
+        if (
+            len(parts) == 3
+            and complete_match is not None
+            and self._all_junctions_contiguous(parts)
+            and (complete_location := recover_complete_cds_location(self.target, complete_match)) is not None
+        ):
+            repeat_eligible = is_complete_cds_sequence(complete_location.extract(self.target.sequence))
+            return [
+                ResolvedFeature(evidence.name, "gene", complete_location, repeat_eligible=repeat_eligible),
+                ResolvedFeature(evidence.name, "CDS", complete_location, evidence.product, repeat_eligible),
+            ]
         if _outer_span(parts) >= 4_000:
             direction = "positive" if outer.strand == 1 else "negative"
             intron_word = "one-intron" if len(parts) == 2 else "two-intron"
@@ -436,6 +529,12 @@ class AnnotationResolver:
                     ResolvedFeature(evidence.name, "gene", remnant),
                     ResolvedFeature(evidence.name, "CDS", remnant, evidence.product),
                 ]
+            if (
+                source is not None
+                and isinstance(source.location, CompoundLocation)
+                and len(exon_matches) < len(source.location.parts)
+            ):
+                return []
             fallback = recover_complete_cds_location(self.target, complete_match)
             if fallback is None:
                 return []
@@ -479,7 +578,6 @@ class AnnotationResolver:
             ]
         lost_intron = _lost_single_intron(parts)
         cds_location: object = outer if lost_intron else CompoundLocation(parts, operator="join")
-        source = exon_matches[0].reference.source_feature
         reference_length = _location_length(source.location) if source is not None and source.location is not None else 0
         direction = "positive" if outer.strand == 1 else "negative"
         intron_word = "one-intron" if len(parts) == 2 else "two-intron"
@@ -501,6 +599,133 @@ class AnnotationResolver:
             ResolvedFeature(evidence.name, "gene", outer, repeat_eligible=repeat_eligible),
             ResolvedFeature(evidence.name, "CDS", cds_location, evidence.product, repeat_eligible),
         ]
+
+    @staticmethod
+    def _all_junctions_contiguous(parts: list[SimpleLocation]) -> bool:
+        """Return whether every reference intron collapsed in target space."""
+        if len(parts) < 2 or any(part.strand not in {-1, 1} for part in parts):
+            return False
+        if len({part.strand for part in parts}) != 1:
+            return False
+        if parts[0].strand == 1:
+            return all(int(second.start) <= int(first.end) for first, second in pairwise(parts))
+        return all(int(first.start) <= int(second.end) for first, second in pairwise(parts))
+
+    def _recover_missing_first_exon_parts(
+        self,
+        evidence: LocusEvidence,
+        exon_matches: tuple[MatchedFeature, ...],
+        gene_match: MatchedFeature | None,
+    ) -> list[SimpleLocation] | None:
+        """Port PGA's positive two-exon fallback when exon 1 has no protein HSP.
+
+        PGA retains this short partial CDS instead of locally aligning the
+        absent exon.  Its boundaries come from two independent witnesses: the
+        nearest in-frame start codon before the nucleotide-gene HSP and the
+        first in-frame stop codon after the exon-2 protein HSP.  The splice
+        edge is then shifted by the reference first-exon phase.
+        """
+        source = exon_matches[0].reference.source_feature
+        if (
+            gene_match is None
+            or source is None
+            or not isinstance(source.location, CompoundLocation)
+            or len(source.location.parts) != 2
+            or {match.reference.exon_number for match in exon_matches} != {2}
+            or evidence.protein_matches
+        ):
+            return None
+        first_length = int(source.location.parts[0].end) - int(source.location.parts[0].start)
+        if not 0 < first_length < _MINIMUM_CDS_LENGTH:
+            return None
+        gene_location = recover_hsp_location(gene_match)
+        second_location = recover_hsp_location(exon_matches[0])
+        if gene_location.strand != second_location.strand or gene_location.strand != 1:
+            return None
+
+        sequence = str(self.target.sequence).upper()
+        # The Perl scan is framed by the gene HSP start, then walks left to
+        # its nearest canonical start codon.  Coordinates here are zero-based
+        # half-open, unlike the one-based positions in PGA_v2.pl.
+        start: int | None = None
+        lower_bound = max(0, int(gene_location.start) - 9_000)
+        for position in range(int(gene_location.start), lower_bound - 1, -3):
+            if sequence[position : position + 3] in CANONICAL_START_CODONS:
+                start = position
+                break
+        if start is None:
+            return None
+
+        stop_end: int | None = None
+        for position in range(int(second_location.start), len(sequence) - 2, 3):
+            if sequence[position : position + 3] in CANONICAL_STOP_CODONS:
+                stop_end = position + 3
+                break
+        if stop_end is None:
+            return None
+
+        phase = first_length % 3
+        second_start = int(second_location.start) - ((3 - phase) % 3)
+        first_end = int(gene_location.start) + first_length + 1
+        if not (start < first_end <= second_start < stop_end <= len(sequence)):
+            return None
+        return [
+            SimpleLocation(start, first_end, strand=1),
+            SimpleLocation(second_start, stop_end, strand=1),
+        ]
+
+    def _missing_first_exon_residual(
+        self,
+        evidence: LocusEvidence,
+        exon_matches: tuple[MatchedFeature, ...],
+        gene_match: MatchedFeature | None,
+    ) -> SimpleLocation | None:
+        """Recover PGA's single residual for a missing short first exon."""
+        source = exon_matches[0].reference.source_feature
+        if (
+            gene_match is None
+            or source is None
+            or not isinstance(source.location, CompoundLocation)
+            or len(source.location.parts) != 2
+            or {match.reference.exon_number for match in exon_matches} != {2}
+        ):
+            return None
+        first_length = int(source.location.parts[0].end) - int(source.location.parts[0].start)
+        if first_length >= 60:
+            return None
+        complete = next(
+            (
+                match
+                for match in evidence.protein_matches
+                if match.reference.source_feature is not None
+                and str(match.reference.source_feature.location) == str(source.location)
+            ),
+            None,
+        )
+        if complete is None or complete.reference.nucleotide_sequence is None:
+            return None
+        observed = exon_matches[0]
+        gene_location = recover_hsp_location(gene_match)
+        observed_location = recover_hsp_location(observed)
+        if gene_location.strand != 1 or observed_location.strand != 1:
+            return None
+        first_reference = str(complete.reference.nucleotide_sequence[:first_length]).upper()
+        sequence = str(self.target.sequence).upper()
+        anchor_window = sequence[max(0, int(gene_location.start) - 9_000) : int(gene_location.start) + 60]
+        if first_reference in anchor_window:
+            return None
+        phase = first_length % 3
+        if phase == 0:
+            return None
+        start = int(gene_location.start) if phase == 1 else int(observed_location.start)
+        scan_start = int(observed_location.start)
+        if start != scan_start:
+            scan_start = max(scan_start, start + ((3 - phase) % 3))
+        limit = min(len(sequence), int(gene_location.end))
+        for position in range(scan_start, limit - 2, 3):
+            if sequence[position : position + 3] in {"TAA", "TAG", "TGA"}:
+                return SimpleLocation(start, position + 3, strand=1)
+        return None
 
     def _distant_three_exon_remnant(
         self,
@@ -561,12 +786,17 @@ class AnnotationResolver:
             parts = recover_spliced_cds_parts(self.target, list(group))
             if not parts:
                 continue
-            # PGA links a trans-spliced shared exon only to a tail in the
-            # same coding direction.  Mixed-orientation HSPs are independent
-            # evidence, not a valid rps12-style transcript.
-            if any(part.strand != shared_exon.strand for part in parts):
+            # PGA's forward shared exon may join the observed complement tail
+            # directly.  The inverse orientation requires an IR witness;
+            # otherwise it is independent evidence rather than a transcript.
+            if (
+                any(part.strand != shared_exon.strand for part in parts)
+                and shared_exon.strand == -1
+                and self.inverted_repeat is None
+            ):
                 continue
             tail_outer = _outer_location(parts)
+            tail_parts = [tail_outer] if _lost_single_intron(parts) else parts
             resolved.extend(
                 (
                     ResolvedFeature(
@@ -577,7 +807,7 @@ class AnnotationResolver:
                     ResolvedFeature(
                         evidence.name,
                         "CDS",
-                        CompoundLocation([shared_exon, *parts], operator="join"),
+                        CompoundLocation([shared_exon, *tail_parts], operator="join"),
                         evidence.product,
                         True,
                     ),
@@ -587,6 +817,7 @@ class AnnotationResolver:
             if mapped is None:
                 continue
             mapped_outer = _outer_location(mapped)
+            mapped_parts = [mapped_outer] if _lost_single_intron(mapped) else mapped
             resolved.extend(
                 (
                     ResolvedFeature(
@@ -597,7 +828,7 @@ class AnnotationResolver:
                     ResolvedFeature(
                         evidence.name,
                         "CDS",
-                        CompoundLocation([shared_exon, *mapped], operator="join"),
+                        CompoundLocation([shared_exon, *mapped_parts], operator="join"),
                         evidence.product,
                         True,
                     ),
@@ -707,7 +938,34 @@ class AnnotationResolver:
                 continue
             parts = [_full_nucleotide_query_location(match) for match in group]
             outer = _outer_location(parts)
-            if _outer_span(parts) >= 3_000:
+            gene_match = next(iter(evidence.gene_matches), None)
+            gene_location = recover_hsp_location(gene_match) if gene_match is not None else None
+            inconsistent_parts = (
+                gene_location is not None
+                and gene_location.strand in {-1, 1}
+                and any(part.strand != gene_location.strand for part in parts)
+            )
+            if inconsistent_parts or _outer_span(parts) >= 3_000:
+                fallback = self._spliced_rna_boundary_fallback(gene_location)
+                if fallback is not None:
+                    fallback_outer, fallback_parts = fallback
+                    direction = "positive" if fallback_outer.strand == 1 else "negative"
+                    self._warning_once(
+                        f"Warning: {evidence.name} ({direction} one-intron tRNA) "
+                        "must be checked due to non-identical boundary with reference!"
+                    )
+                    resolved.extend(
+                        (
+                            ResolvedFeature(evidence.name, "gene", fallback_outer),
+                            ResolvedFeature(
+                                evidence.name,
+                                evidence.rna_kind or "tRNA",
+                                CompoundLocation(fallback_parts, operator="join"),
+                                evidence.product,
+                            ),
+                        )
+                    )
+                    continue
                 direction = "positive" if outer.strand == 1 else "negative"
                 self._warning_once(
                     f"Warning: {evidence.name} ({direction} one-intron tRNA) "
@@ -722,6 +980,28 @@ class AnnotationResolver:
                 )
             )
         return resolved
+
+    @staticmethod
+    def _spliced_rna_boundary_fallback(
+        gene_location: SimpleLocation | None,
+    ) -> tuple[SimpleLocation, list[SimpleLocation]] | None:
+        """Port PGA's two-terminal-fragment fallback for inconsistent tRNA HSPs."""
+        if gene_location is None or gene_location.strand not in {-1, 1}:
+            return None
+        start, end = int(gene_location.start), int(gene_location.end)
+        if end - start < 70:
+            return None
+        if gene_location.strand > 0:
+            parts = [
+                SimpleLocation(start, start + 38, strand=1),
+                SimpleLocation(end - 38, end, strand=1),
+            ]
+        else:
+            parts = [
+                SimpleLocation(end - 38, end, strand=-1),
+                SimpleLocation(start, start + 38, strand=-1),
+            ]
+        return gene_location, parts
 
     def _resolve_single_rna(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
         kind = evidence.rna_kind

@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import re
+import warnings
 from dataclasses import dataclass
+from pathlib import Path
 
-from Bio.SeqFeature import CompoundLocation
+from Bio import BiopythonParserWarning, SeqIO
+from Bio.SeqFeature import CompoundLocation, SimpleLocation
 from Bio.SeqRecord import SeqRecord
+
+_FEATURE_LINE = re.compile(r"^     ([A-Za-z][A-Za-z0-9_]*)\s+(.+)$", re.MULTILINE)
+_MALFORMED_NESTED_COMPLEMENT = re.compile(
+    r"^join\((\d+)\.\.(\d+),complement\((\d+)\.\.(\d+),(\d+)\.\.(\d+)\)\)$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +32,41 @@ class RecordSignature:
     molecule_type: str | None
 
 
+def read_legacy_genbank(path: Path) -> SeqRecord:
+    """Read a PGA v2 GenBank file and repair its known nested-complement typo.
+
+    Some Perl outputs use ``join(a..b,complement(c..d,e..f))``.  That is not
+    valid INSDC location syntax, although its intended three CDS components
+    are unambiguous.  The repair is intentionally limited to this exact
+    legacy form and is used only as a validation oracle; pyPGA2 still writes
+    standards-compliant GenBank through Biopython.
+    """
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BiopythonParserWarning)
+        record = SeqIO.read(path, "genbank")
+    raw_features = [(match.group(1), match.group(2).strip()) for match in _FEATURE_LINE.finditer(raw)]
+    for feature, (feature_type, raw_location) in zip(record.features, raw_features, strict=True):
+        if feature.location is not None or feature.type != feature_type:
+            continue
+        match = _MALFORMED_NESTED_COMPLEMENT.fullmatch(raw_location)
+        if match is None:
+            continue
+        shared_start, shared_end, first_start, first_end, second_start, second_end = map(int, match.groups())
+        feature.location = CompoundLocation(
+            [
+                SimpleLocation(shared_start - 1, shared_end, strand=1),
+                SimpleLocation(second_start - 1, second_end, strand=-1),
+                SimpleLocation(first_start - 1, first_end, strand=-1),
+            ],
+            operator="join",
+        )
+    return record
+
+
 def _location_signature(location: object) -> tuple[object, ...]:
+    if location is None:
+        return ("unparseable",)
     if isinstance(location, CompoundLocation):
         return (
             "compound",

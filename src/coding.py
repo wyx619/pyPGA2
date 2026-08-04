@@ -598,19 +598,29 @@ class _SplicedCdsRecovery:
     matches_by_number: dict[int, MatchedFeature]
     outer_location: SimpleLocation | None
     complete_cds_location: SimpleLocation | None = None
+    complete_match: MatchedFeature | None = None
 
     def recover(self) -> list[SimpleLocation]:
-        recovered = self._recover_negative_three_exon_phase_two()
-        if recovered is not None:
-            return recovered
+        phase_two = self._recover_negative_three_exon_phase_two()
+        negative_three_exon_orf = self._recover_negative_three_exon_orf()
+        if phase_two is not None and negative_three_exon_orf is not None:
+            mixed = [phase_two[0], phase_two[1], negative_three_exon_orf[2]]
+            if self._is_complete_cds(mixed):
+                return mixed
+        if phase_two is not None and self._is_complete_cds(phase_two):
+            return phase_two
         parts = self._recover_exons_independently()
-        recovered = self._recover_negative_three_exon_orf()
-        if recovered is not None:
-            return recovered
+        if negative_three_exon_orf is not None:
+            return negative_three_exon_orf
         recovered = self._recover_negative_two_exon_orf()
         if recovered is not None:
             parts = recovered
         return parts
+
+    def _is_complete_cds(self, parts: list[SimpleLocation]) -> bool:
+        """Accept the fast phase branch only when it preserves a complete ORF."""
+        coding = "".join(str(part.extract(self.target.sequence)) for part in parts).upper()
+        return _is_complete_cds(coding)
 
     def _recover_negative_three_exon_phase_two(self) -> list[SimpleLocation] | None:
         """Port PGA's negative three-exon ``exon1 % 3 == 2`` branch.
@@ -696,32 +706,227 @@ class _SplicedCdsRecovery:
         # Apply frame normalization before the complete-CDS witness.  The
         # witness is the authoritative terminal boundary and must not be
         # shortened again by the phase correction.
-        return self._restore_terminal_boundary(self._restore_reference_phase(parts))
+        return self._restore_negative_phase_one_terminal(
+            self._preserve_short_terminal_hsp_boundary(
+                self._restore_negative_missing_first_terminal_stop(
+                    self._restore_positive_terminal_stop_after_hsp(
+                        self._restore_positive_first_start_from_partial_complete_hsp(
+                            self._restore_terminal_boundary(
+                                self._preserve_hsp_five_prime_boundary(self._restore_reference_phase(parts))
+                            )
+                        )
+                    )
+                )
+            )
+        )
+
+    def _restore_negative_phase_one_terminal(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Port PGA's negative two-exon ``exon1 % 3 == 1`` terminal anchor.
+
+        In this branch the Perl code derives the terminal coding coordinate
+        from the full nucleotide-gene HSP (``$end``), while using the protein
+        HSP only for the splice-side boundary.  A local nucleotide alignment
+        may otherwise drift into a nearby repeat beyond that endpoint.
+        """
+        if len(parts) != 2 or len(self.source_parts) != 2 or self.outer_location is None:
+            return parts
+        first_match = self.matches_by_number.get(1)
+        terminal_match = self.matches_by_number.get(2)
+        terminal = parts[-1]
+        if first_match is None or terminal_match is None:
+            return parts
+        if (
+            terminal.strand != -1
+            or self.outer_location.strand != -1
+            or first_match.hit.subject_strand != -1
+            or terminal_match.hit.subject_strand != -1
+            or (int(self.source_parts[0].end) - int(self.source_parts[0].start)) % 3 != 1
+            or terminal_match.hit.query_start <= 1
+        ):
+            return parts
+        hsp = _fallback_hit_location(terminal_match)
+        anchor = int(self.outer_location.start)
+        if int(hsp.start) != anchor or not int(terminal.start) < anchor < int(terminal.end):
+            return parts
+        corrected = SimpleLocation(anchor, int(terminal.end), strand=-1)
+        return [parts[0], corrected]
+
+    def _preserve_hsp_five_prime_boundary(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Keep the initial coding edge reported by the exon protein HSP.
+
+        PGA uses the exon HSP as the outer coding boundary and applies its
+        phase-aware anchors only at splice junctions. A nucleotide realignment
+        can otherwise extend that boundary into an unrelated upstream repeat.
+        """
+        if not parts:
+            return parts
+        initial = parts[0]
+        match = self.matches_by_number.get(1)
+        if match is None or initial.strand not in {-1, 1}:
+            return parts
+        hsp = _fallback_hit_location(match)
+        if hsp.strand != initial.strand:
+            return parts
+        if initial.strand > 0 and int(initial.start) < int(hsp.start):
+            corrected = SimpleLocation(int(hsp.start), int(initial.end), strand=1)
+            return [corrected, *parts[1:]]
+        if initial.strand < 0 and int(initial.end) > int(hsp.end):
+            corrected = SimpleLocation(int(initial.start), int(hsp.end), strand=-1)
+            return [corrected, *parts[1:]]
+        return parts
+
+    def _preserve_short_terminal_hsp_boundary(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Keep the splice-side edge of a short negative terminal exon.
+
+        Local nucleotide alignment around a 20--30 bp terminal exon can slide
+        into an upstream repeat.  PGA keeps the TBLASTN HSP's low genomic edge
+        as the splice anchor and only resolves the coding terminus separately.
+        """
+        if len(parts) != 2 or len(self.source_parts) != 2:
+            return parts
+        match = self.matches_by_number.get(2)
+        terminal = parts[-1]
+        if match is None or terminal.strand != -1:
+            return parts
+        reference = match.reference.nucleotide_sequence or match.reference.sequence
+        if len(reference) >= 60 or match.hit.query_start != 1:
+            return parts
+        hsp = _fallback_hit_location(match)
+        if int(terminal.start) < int(hsp.start) <= int(terminal.end):
+            corrected = SimpleLocation(int(hsp.start), int(terminal.end), strand=-1)
+            return [parts[0], corrected]
+        return parts
+
+    def _restore_positive_terminal_stop_after_hsp(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Use the stop codon directly following a partial positive exon HSP."""
+        if len(parts) != len(self.source_parts) or not parts:
+            return parts
+        match = self.matches_by_number.get(len(parts))
+        terminal = parts[-1]
+        if match is None or terminal.strand != 1 or match.hit.query_start != 1:
+            return parts
+        if match.hit.query_end >= len(match.reference.sequence):
+            return parts
+        hsp = _fallback_hit_location(match)
+        sequence = str(self.target.sequence).upper()
+        stop_end = int(hsp.end) + 3
+        if stop_end <= len(sequence) and sequence[int(hsp.end) : stop_end] in CANONICAL_STOP_CODONS:
+            corrected = SimpleLocation(int(terminal.start), stop_end, strand=1)
+            return [*parts[:-1], corrected]
+        return parts
+
+    def _restore_negative_missing_first_terminal_stop(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Extend a complete negative exon-2 HSP to its in-frame stop codon."""
+        if len(parts) != 2 or len(self.source_parts) != 2 or 1 in self.matches_by_number:
+            return parts
+        match = self.matches_by_number.get(2)
+        terminal = parts[-1]
+        if match is None or terminal.strand != -1:
+            return parts
+        first_length = int(self.source_parts[0].end) - int(self.source_parts[0].start)
+        if (
+            first_length >= 60
+            or match.hit.query_start != 1
+            or match.hit.query_end < len(match.reference.sequence) - 4
+        ):
+            return parts
+        hsp = _fallback_hit_location(match)
+        if int(terminal.start) >= int(hsp.start):
+            return parts
+        sequence = str(self.target.sequence).upper()
+        for position in range(int(hsp.start) - 3, max(-1, int(hsp.start) - 61), -3):
+            if position >= 0 and _reverse_complement(sequence[position : position + 3]) in CANONICAL_STOP_CODONS:
+                corrected = SimpleLocation(position, int(terminal.end), strand=-1)
+                return [parts[0], corrected]
+        return parts
+
+    def _restore_positive_first_start_from_partial_complete_hsp(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
+        """Port PGA's upstream start scan for a conflicting partial CDS HSP."""
+        if len(parts) != 2 or self.complete_match is None:
+            return parts
+        first = self.matches_by_number.get(1)
+        initial = parts[0]
+        if first is None or initial.strand != 1:
+            return parts
+        if (
+            (int(self.source_parts[0].end) - int(self.source_parts[0].start)) % 3
+            or first.hit.query_start != 1
+            or first.hit.query_end != len(first.reference.sequence)
+            or self.complete_match.hit.query_start < len(first.reference.sequence) - 2
+        ):
+            return parts
+        hsp = _fallback_hit_location(first)
+        if int(initial.start) != int(hsp.start):
+            return parts
+        sequence = str(self.target.sequence).upper()
+        search_start = max(0, int(hsp.start) - 60)
+        candidate = max(
+            (
+                position
+                for position in range(search_start, int(hsp.start))
+                if sequence[position : position + 3] in CANONICAL_START_CODONS
+            ),
+            default=None,
+        )
+        if candidate is None:
+            return parts
+        corrected = SimpleLocation(candidate, int(initial.end), strand=1)
+        return [corrected, *parts[1:]]
 
     def _restore_terminal_boundary(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
         """Use complete-CDS evidence for a missing terminal edge when it is tighter."""
         complete = self.complete_cds_location
-        if complete is None or not parts:
+        if not parts:
             return parts
         terminal_index = len(parts) - 1
         terminal = parts[terminal_index]
         strand = terminal.strand
-        if strand not in {-1, 1} or complete.strand != strand:
+        if strand not in {-1, 1}:
             return parts
-        if strand > 0 and int(terminal.start) <= int(complete.end) < int(terminal.end):
+        if complete is not None and complete.strand != strand:
+            return parts
+        if complete is not None and strand > 0 and int(terminal.start) <= int(complete.end) < int(terminal.end):
             corrected = SimpleLocation(int(terminal.start), int(complete.end), strand=1)
             return [*parts[:terminal_index], corrected, *parts[terminal_index + 1 :]]
-        if strand > 0 and int(terminal.end) < int(complete.end) <= int(terminal.end) + 60:
+        if complete is not None and strand > 0 and int(terminal.end) < int(complete.end) <= int(terminal.end) + 60:
             corrected = SimpleLocation(int(terminal.start), int(complete.end), strand=1)
             return [*parts[:terminal_index], corrected, *parts[terminal_index + 1 :]]
-        if strand > 0 and int(terminal.end) + 3 <= len(self.target.sequence):
-            next_codon = str(self.target.sequence[int(terminal.end) : int(terminal.end) + 3]).upper()
-            if next_codon in CANONICAL_STOP_CODONS:
-                corrected = SimpleLocation(int(terminal.start), int(terminal.end) + 3, strand=1)
-                return [*parts[:terminal_index], corrected, *parts[terminal_index + 1 :]]
-        if strand < 0 and int(terminal.start) < int(complete.start) <= int(terminal.end):
+        has_complete_exon_evidence = len(parts) == 2 and {1, 2}.issubset(self.matches_by_number)
+        first_match = self.matches_by_number.get(1)
+        terminal_match = self.matches_by_number.get(terminal_index + 1)
+        partial_complete_witness = (
+            complete is not None
+            and self.complete_match is not None
+            and first_match is not None
+            and terminal_match is not None
+            and self.complete_match.hit.query_start == 1
+            and self.complete_match.hit.query_end == len(first_match.reference.sequence)
+            and terminal_match.hit.query_start == 1
+            and terminal_match.hit.query_end < len(terminal_match.reference.sequence)
+        )
+        if (complete is None or partial_complete_witness) and has_complete_exon_evidence and strand > 0:
+            sequence = str(self.target.sequence).upper()
+            for extension in range(3, 61, 3):
+                if int(terminal.end) + extension > len(sequence):
+                    break
+                codon = sequence[int(terminal.end) + extension - 3 : int(terminal.end) + extension]
+                if codon in CANONICAL_STOP_CODONS:
+                    corrected = SimpleLocation(int(terminal.start), int(terminal.end) + extension, strand=1)
+                    return [*parts[:terminal_index], corrected, *parts[terminal_index + 1 :]]
+        if complete is not None and strand < 0 and int(terminal.start) < int(complete.start) <= int(terminal.end):
             corrected = SimpleLocation(int(complete.start), int(terminal.end), strand=-1)
             return [*parts[:terminal_index], corrected, *parts[terminal_index + 1 :]]
+        if (complete is None or partial_complete_witness) and has_complete_exon_evidence and strand < 0:
+            sequence = str(self.target.sequence).upper()
+            for extension in range(3, 61, 3):
+                if int(terminal.start) - extension < 0:
+                    break
+                codon = _reverse_complement(
+                    sequence[int(terminal.start) - extension : int(terminal.start) - extension + 3]
+                )
+                if codon in CANONICAL_STOP_CODONS:
+                    corrected = SimpleLocation(int(terminal.start) - extension, int(terminal.end), strand=-1)
+                    return [*parts[:terminal_index], corrected, *parts[terminal_index + 1 :]]
         return parts
 
     def _restore_reference_phase(self, parts: list[SimpleLocation]) -> list[SimpleLocation]:
@@ -848,6 +1053,7 @@ def recover_spliced_cds_parts(
         matches_by_number,
         outer_location,
         complete_location,
+        complete_match,
     ).recover()
 
 

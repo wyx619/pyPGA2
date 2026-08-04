@@ -128,11 +128,11 @@ def test_redundant_cds_is_kept_with_coverage_warning_but_not_repeat_eligible(mon
         name="redundant",
         kind="CDS",
         record_id="reference",
-        location=SimpleLocation(0, 100, strand=1),
-        sequence=Seq("M" * 33),
+        location=SimpleLocation(0, 200, strand=1),
+        sequence=Seq("M" * 66),
         query_kind="protein_cds",
-        nucleotide_sequence=Seq("A" * 100),
-        source_feature=SeqFeature(SimpleLocation(0, 100, strand=1), type="CDS"),
+        nucleotide_sequence=Seq("A" * 200),
+        source_feature=SeqFeature(SimpleLocation(0, 200, strand=1), type="CDS"),
     )
     match = _match(reference, 11, 20)
     config = AnnotationConfig(
@@ -144,18 +144,46 @@ def test_redundant_cds_is_kept_with_coverage_warning_but_not_repeat_eligible(mon
     )
     warnings: list[str] = []
     resolver = annotation.AnnotationResolver(target, config, warnings=warnings)
-    monkeypatch.setattr(annotation, "recover_single_exon_cds_location", lambda target, match: SimpleLocation(10, 20, strand=1))
+    monkeypatch.setattr(annotation, "recover_single_exon_cds_location", lambda target, match: SimpleLocation(10, 80, strand=1))
 
     resolved = resolver._resolve_locus(LocusEvidence.from_matches(reference.name, [match]))
 
     assert [(feature.feature_type, feature.location) for feature in resolved] == [
-        ("gene", SimpleLocation(10, 20, strand=1)),
-        ("CDS", SimpleLocation(10, 20, strand=1)),
+        ("gene", SimpleLocation(10, 80, strand=1)),
+        ("CDS", SimpleLocation(10, 80, strand=1)),
     ]
     assert all(not feature.repeat_eligible for feature in resolved)
     assert warnings == [
         "Warning: redundant (positive no-intron PCG) need to be checked due to query coverage per annotated PCG less than 0.5!"
     ]
+
+
+def test_short_single_cds_is_not_annotated(monkeypatch) -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 100), id="target"))
+    reference = ReferenceFeature(
+        "short",
+        "CDS",
+        "reference",
+        SimpleLocation(0, 90, strand=1),
+        Seq("M" * 30),
+        "protein_cds",
+        nucleotide_sequence=Seq("A" * 90),
+        source_feature=SeqFeature(SimpleLocation(0, 90, strand=1), type="CDS"),
+    )
+    warnings: list[str] = []
+    resolver = annotation.AnnotationResolver(
+        target,
+        AnnotationConfig(Path("reference"), Path("target"), Path("out"), Path("blast")),
+        warnings=warnings,
+    )
+    monkeypatch.setattr(
+        annotation,
+        "recover_single_exon_cds_location",
+        lambda target, match: SimpleLocation(10, 58, strand=1),
+    )
+
+    assert resolver._resolve_locus(LocusEvidence.from_matches("short", [_match(reference, 11, 58)])) == []
+    assert warnings == ["Warning: short (positive no-intron PCG) has not been annotated due to short length!"]
 
 
 @pytest.mark.parametrize(
@@ -198,6 +226,145 @@ def test_negative_intron_without_stop_is_classified_as_lost() -> None:
 
     assert not _translated_intron_has_stop("A" * 40, first, second)
     assert _translated_intron_has_stop("A" * 15 + "ATTA" + "A" * 21, first, second)
+
+
+def test_spliced_cds_with_a_missing_long_exon_keeps_only_observed_evidence() -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 1_000), id="target"))
+    source = SeqFeature(
+        CompoundLocation(
+            [SimpleLocation(0, 30, strand=1), SimpleLocation(100, 130, strand=1), SimpleLocation(200, 300, strand=1)],
+            operator="join",
+        ),
+        type="CDS",
+    )
+    observed = ReferenceFeature(
+        "generic",
+        "CDS",
+        "reference",
+        source.location.parts[0],
+        Seq("M" * 10),
+        "protein_exon",
+        exon_number=1,
+        source_feature=source,
+    )
+    second = ReferenceFeature(
+        "generic",
+        "CDS",
+        "reference",
+        source.location.parts[1],
+        Seq("M" * 10),
+        "protein_exon",
+        exon_number=2,
+        source_feature=source,
+    )
+    resolver = annotation.AnnotationResolver(
+        target,
+        AnnotationConfig(Path("reference"), Path("target"), Path("out"), Path("blast")),
+    )
+
+    resolved = resolver._resolve_locus(
+        LocusEvidence.from_matches("generic", [_match(observed, 101, 130), _match(second, 201, 260)])
+    )
+
+    assert [(feature.feature_type, feature.location) for feature in resolved] == [
+        ("gene", SimpleLocation(200, 260, strand=1)),
+        ("CDS", SimpleLocation(200, 260, strand=1)),
+    ]
+
+
+def test_missing_short_first_exon_uses_gene_and_second_exon_reading_frames() -> None:
+    sequence = list("C" * 600)
+    sequence[99:102] = "ATG"
+    sequence[414:417] = "TAA"
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("".join(sequence)), id="target"))
+    source = SeqFeature(
+        CompoundLocation([SimpleLocation(0, 40, strand=1), SimpleLocation(100, 297, strand=1)], operator="join"),
+        type="CDS",
+    )
+    gene = ReferenceFeature(
+        "generic",
+        "gene",
+        "reference",
+        SimpleLocation(0, 500, strand=1),
+        Seq("A" * 500),
+        "nucleotide_gene",
+        nucleotide_sequence=Seq("A" * 500),
+    )
+    second = ReferenceFeature(
+        "generic",
+        "CDS",
+        "reference",
+        source.location.parts[1],
+        Seq("M" * 65),
+        "protein_exon",
+        exon_number=2,
+        nucleotide_sequence=Seq("A" * 197),
+        source_feature=source,
+    )
+    resolver = annotation.AnnotationResolver(
+        target,
+        AnnotationConfig(Path("reference"), Path("target"), Path("out"), Path("blast")),
+    )
+
+    resolved = resolver._resolve_locus(
+        LocusEvidence.from_matches("generic", [_match(gene, 103, 500), _match(second, 400, 537)])
+    )
+
+    parts = [SimpleLocation(99, 143, strand=1), SimpleLocation(397, 417, strand=1)]
+    assert [(feature.feature_type, feature.location) for feature in resolved] == [
+        ("gene", SimpleLocation(99, 417, strand=1)),
+        ("CDS", CompoundLocation(parts, operator="join")),
+    ]
+
+
+def test_spliced_rna_uses_gene_boundary_when_exon_hsps_conflict() -> None:
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 1_000), id="target"))
+    source = SeqFeature(
+        CompoundLocation([SimpleLocation(0, 35, strand=1), SimpleLocation(100, 150, strand=1)], operator="join"),
+        type="tRNA",
+    )
+    gene = ReferenceFeature(
+        "trnX-AAA",
+        "gene",
+        "reference",
+        SimpleLocation(0, 559, strand=1),
+        Seq("A" * 559),
+        "nucleotide_gene",
+        nucleotide_sequence=Seq("A" * 559),
+    )
+    exons = [
+        ReferenceFeature(
+            "trnX-AAA",
+            "tRNA",
+            "reference",
+            part,
+            Seq("A" * (int(part.end) - int(part.start))),
+            "nucleotide_rna",
+            exon_number=index,
+            nucleotide_sequence=Seq("A" * (int(part.end) - int(part.start))),
+            source_feature=source,
+        )
+        for index, part in enumerate(source.location.parts, start=1)
+    ]
+    first = MatchedFeature(exons[0], BlastHit(exons[0].query_id, "target", 99, 11, 0, 0, 13, 23, 375, 365, 0, 100))
+    second = MatchedFeature(exons[1], BlastHit(exons[1].query_id, "target", 99, 50, 0, 0, 1, 50, 391, 440, 0, 100))
+    warnings: list[str] = []
+    resolver = annotation.AnnotationResolver(
+        target,
+        AnnotationConfig(Path("reference"), Path("target"), Path("out"), Path("blast")),
+        warnings=warnings,
+    )
+    resolved = resolver._resolve_locus(
+        LocusEvidence.from_matches("trnX-AAA", [_match(gene, 20, 440), first, second])
+    )
+
+    assert [(feature.feature_type, feature.location) for feature in resolved] == [
+        ("gene", SimpleLocation(19, 440, strand=1)),
+        ("tRNA", CompoundLocation([SimpleLocation(19, 57, strand=1), SimpleLocation(402, 440, strand=1)], operator="join")),
+    ]
+    assert warnings == [
+        "Warning: trnX-AAA (positive one-intron tRNA) must be checked due to non-identical boundary with reference!"
+    ]
 
 
 
