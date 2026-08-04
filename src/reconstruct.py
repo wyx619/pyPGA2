@@ -1,4 +1,4 @@
-﻿"""Assemble resolved annotation decisions into a Biopython record."""
+"""Assemble resolved annotation decisions into a Biopython record."""
 
 from __future__ import annotations
 
@@ -24,12 +24,16 @@ def _qualifiers(name: str, product: str | None = None) -> dict[str, list[str]]:
 
 def _feature_from_resolution(resolved: ResolvedFeature) -> SeqFeature:
     product = PRODUCT_NAMES.get(resolved.name, resolved.product)
-    qualifiers = _qualifiers(resolved.name, product if resolved.feature_type != "gene" else None)
+    qualifiers = _qualifiers(
+        resolved.name, product if resolved.feature_type != "gene" else None
+    )
     if resolved.feature_type != "gene" and product == "":
         qualifiers["product"] = [""]
     if resolved.feature_type == "CDS":
         qualifiers.update({"codon_start": ["1"], "transl_table": ["11"]})
-    return SeqFeature(location=resolved.location, type=resolved.feature_type, qualifiers=qualifiers)
+    return SeqFeature(
+        location=resolved.location, type=resolved.feature_type, qualifiers=qualifiers
+    )
 
 
 def _repeat_features(repeat: InvertedRepeat, sequence_length: int) -> list[SeqFeature]:
@@ -46,7 +50,9 @@ def _repeat_features(repeat: InvertedRepeat, sequence_length: int) -> list[SeqFe
             operator="join",
         )
     else:
-        second_location = SimpleLocation(repeat.second_start - 1, repeat.second_end, strand=-1)
+        second_location = SimpleLocation(
+            repeat.second_start - 1, repeat.second_end, strand=-1
+        )
     return [
         SeqFeature(
             location=SimpleLocation(repeat.first_start - 1, repeat.first_end, strand=1),
@@ -61,14 +67,21 @@ def _repeat_features(repeat: InvertedRepeat, sequence_length: int) -> list[SeqFe
     ]
 
 
-def _feature_key(feature: SeqFeature) -> tuple[str, str, tuple[tuple[str, tuple[str, ...]], ...]]:
-    qualifiers = tuple(sorted((key, tuple(value)) for key, value in feature.qualifiers.items()))
+def _feature_key(
+    feature: SeqFeature,
+) -> tuple[str, str, tuple[tuple[str, tuple[str, ...]], ...]]:
+    qualifiers = tuple(
+        sorted((key, tuple(value)) for key, value in feature.qualifiers.items())
+    )
     return feature.type, str(feature.location), qualifiers
 
 
 def _sort_features(features: list[SeqFeature]) -> list[SeqFeature]:
     order = {"gene": 0, "CDS": 1, "tRNA": 2, "rRNA": 3, "repeat_region": 4}
-    return sorted(features, key=lambda feature: (int(feature.location.start), order.get(feature.type, 10)))
+    return sorted(
+        features,
+        key=lambda feature: (int(feature.location.start), order.get(feature.type, 10)),
+    )
 
 
 def _source_feature(target: TargetSequence, length: int) -> SeqFeature:
@@ -77,7 +90,9 @@ def _source_feature(target: TargetSequence, length: int) -> SeqFeature:
     qualifiers.setdefault("organism", [str(organism)])
     qualifiers.setdefault("organelle", ["plastid:chloroplast"])
     qualifiers.setdefault("mol_type", ["genomic DNA"])
-    qualifiers.setdefault("note", []).append("Annotation Method :: PGA-Plastid Genome Annotator")
+    qualifiers.setdefault("note", []).append(
+        "Annotation Method :: PGA-Plastid Genome Annotator"
+    )
     return SeqFeature(
         location=SimpleLocation(0, length, strand=1),
         type="source",
@@ -137,4 +152,3 @@ def reconstruct_record(
         hits=[match.hit for match in matches],
         reference_gene_count=len({match.reference.name for match in matches}),
     )
-

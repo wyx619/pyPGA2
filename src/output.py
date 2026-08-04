@@ -1,4 +1,4 @@
-﻿"""Controlled creation of annotation output directories."""
+"""Controlled creation of annotation output directories."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ class OutputError(RuntimeError):
     """Raised when an output location is unsafe to use."""
 
 
-def validate_output_directory(path: Path, *, overwrite: bool = True) -> Path:
+def validate_output_directory(path: Path) -> Path:
     """Validate an output path without creating, deleting, or replacing anything."""
     resolved = path.expanduser().resolve()
     if resolved == resolved.parent:
@@ -24,18 +24,9 @@ def validate_output_directory(path: Path, *, overwrite: bool = True) -> Path:
     return resolved
 
 
-def prepare_output_directory(path: Path, *, overwrite: bool = True) -> Path:
-    """Create an empty output directory, requiring explicit replacement approval."""
-    validate_output_directory(path, overwrite=overwrite)
-    if path.exists():
-        shutil.rmtree(path)
-    path.mkdir(parents=True, exist_ok=False)
-    return path
-
-
-def replace_output_directory(staged_directory: Path, path: Path, *, overwrite: bool = True) -> Path:
+def replace_output_directory(staged_directory: Path, path: Path) -> Path:
     """Publish a completed staged directory, restoring old output if publishing fails."""
-    destination = validate_output_directory(path, overwrite=overwrite)
+    destination = validate_output_directory(path)
     staged = staged_directory.resolve()
     if not staged.is_dir():
         raise OutputError(f"Staged output directory does not exist: {staged_directory}")
@@ -55,4 +46,3 @@ def replace_output_directory(staged_directory: Path, path: Path, *, overwrite: b
     if backup is not None:
         shutil.rmtree(backup)
     return destination
-

@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +28,3 @@ def test_config_rejects_invalid_topology() -> None:
             blast_dir=Path("blast"),
             topology="fragmented",
         )
-
-
-

@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 import pytest
 from Bio import SeqIO
@@ -12,7 +12,7 @@ from models import BlastHit
 from output import OutputError
 
 
-def _fixture(tmp_path: Path, *, overwrite: bool) -> AnnotationConfig:
+def _fixture(tmp_path: Path) -> AnnotationConfig:
     reference_dir = tmp_path / "reference"
     target_dir = tmp_path / "target"
     blast_dir = tmp_path / "blast"
@@ -38,12 +38,17 @@ def _fixture(tmp_path: Path, *, overwrite: bool) -> AnnotationConfig:
             SeqFeature(
                 SimpleLocation(10, 70, strand=1),
                 type="CDS",
-                qualifiers={"gene": ["atpA"], "product": ["ATP synthase CF1 alpha subunit"]},
+                qualifiers={
+                    "gene": ["atpA"],
+                    "product": ["ATP synthase CF1 alpha subunit"],
+                },
             ),
         ]
     )
     SeqIO.write(reference, reference_dir / "reference.gb", "genbank")
-    (target_dir / "target.fasta").write_text(">target\n" + "A" * 100 + coding + "A" * 140 + "\n", encoding="ascii")
+    (target_dir / "target.fasta").write_text(
+        ">target\n" + "A" * 100 + coding + "A" * 140 + "\n", encoding="ascii"
+    )
     for executable in ("makeblastdb.exe", "blastn.exe", "tblastn.exe"):
         (blast_dir / executable).write_text("test", encoding="ascii")
     return AnnotationConfig(
@@ -51,7 +56,6 @@ def _fixture(tmp_path: Path, *, overwrite: bool) -> AnnotationConfig:
         target_dir=target_dir,
         output_dir=tmp_path / "out",
         blast_dir=blast_dir,
-        overwrite=overwrite,
     )
 
 
@@ -94,8 +98,10 @@ class _FailingBlastRunner:
         raise RuntimeError("simulated BLAST failure")
 
 
-def test_annotate_writes_genbank_and_warning_log_after_all_targets_succeed(tmp_path: Path, monkeypatch) -> None:
-    config = _fixture(tmp_path, overwrite=True)
+def test_annotate_writes_genbank_and_warning_log_after_all_targets_succeed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = _fixture(tmp_path)
     config.output_dir.mkdir()
     (config.output_dir / "old.txt").write_text("replace me", encoding="ascii")
     monkeypatch.setattr(pipeline, "BlastRunner", _FakeBlastRunner)
@@ -114,8 +120,10 @@ def test_annotate_writes_genbank_and_warning_log_after_all_targets_succeed(tmp_p
     assert "Total number of genes annotated in the target plastome: 1." in warning_text
 
 
-def test_annotate_replaces_existing_output_by_default(tmp_path: Path, monkeypatch) -> None:
-    config = _fixture(tmp_path, overwrite=True)
+def test_annotate_replaces_existing_output_by_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = _fixture(tmp_path)
     config.output_dir.mkdir()
     keep = config.output_dir / "keep.txt"
     keep.write_text("keep", encoding="ascii")
@@ -128,8 +136,10 @@ def test_annotate_replaces_existing_output_by_default(tmp_path: Path, monkeypatc
     assert (config.output_dir / "target.gb").is_file()
 
 
-def test_annotate_preserves_existing_output_when_staged_run_fails(tmp_path: Path, monkeypatch) -> None:
-    config = _fixture(tmp_path, overwrite=True)
+def test_annotate_preserves_existing_output_when_staged_run_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = _fixture(tmp_path)
     config.output_dir.mkdir()
     keep = config.output_dir / "keep.txt"
     keep.write_text("keep", encoding="ascii")
@@ -142,18 +152,14 @@ def test_annotate_preserves_existing_output_when_staged_run_fails(tmp_path: Path
 
 
 def test_annotate_rejects_output_inside_reference_tree(tmp_path: Path) -> None:
-    config = _fixture(tmp_path, overwrite=True)
+    config = _fixture(tmp_path)
     unsafe = config.reference_dir / "out"
     unsafe_config = AnnotationConfig(
         reference_dir=config.reference_dir,
         target_dir=config.target_dir,
         output_dir=unsafe,
         blast_dir=config.blast_dir,
-        overwrite=True,
     )
 
     with pytest.raises(OutputError, match="overlap"):
         pipeline.annotate(unsafe_config)
-
-
-

@@ -10,7 +10,9 @@ from compare import read_legacy_genbank, record_signature, semantic_differences
 
 def test_genbank_round_trips_to_the_same_semantic_signature(tmp_path: Path) -> None:
     source = tmp_path / "source.gb"
-    record = SeqRecord(Seq("ACTG"), id="target", name="target", description="test record")
+    record = SeqRecord(
+        Seq("ACTG"), id="target", name="target", description="test record"
+    )
     record.annotations.update({"molecule_type": "DNA", "topology": "circular"})
     record.features.append(SeqFeature(SimpleLocation(0, 4, strand=1), type="source"))
     SeqIO.write(record, source, "genbank")
@@ -53,7 +55,7 @@ def test_legacy_reader_repairs_nested_complement_typo(tmp_path: Path) -> None:
         "LOCUS       target                   12 bp    DNA     linear   01-JAN-2000\n"
         "FEATURES             Location/Qualifiers\n"
         "     CDS             join(1..3,complement(6..8,10..12))\n"
-        "                     /gene=\"rps12\"\n"
+        '                     /gene="rps12"\n'
         "ORIGIN\n"
         "        1 acgtacgtacgt\n"
         "//\n",
@@ -63,6 +65,10 @@ def test_legacy_reader_repairs_nested_complement_typo(tmp_path: Path) -> None:
     record = read_legacy_genbank(path)
 
     assert record.features[0].location == CompoundLocation(
-        [SimpleLocation(0, 3, strand=1), SimpleLocation(9, 12, strand=-1), SimpleLocation(5, 8, strand=-1)],
+        [
+            SimpleLocation(0, 3, strand=1),
+            SimpleLocation(9, 12, strand=-1),
+            SimpleLocation(5, 8, strand=-1),
+        ],
         operator="join",
     )

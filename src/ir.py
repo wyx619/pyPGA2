@@ -1,4 +1,4 @@
-﻿"""Inverted-repeat discovery and coordinate mapping."""
+"""Inverted-repeat discovery and coordinate mapping."""
 
 from __future__ import annotations
 
@@ -36,7 +36,9 @@ class InvertedRepeat:
             return coordinate + (self.second_start - self.first_start)
         return coordinate - (self.second_start - self.first_start)
 
-    def map_interval(self, start: int, end: int, *, from_first: bool) -> tuple[int, int]:
+    def map_interval(
+        self, start: int, end: int, *, from_first: bool
+    ) -> tuple[int, int]:
         """Map one-based inclusive coordinates across the inverted copies."""
         if from_first:
             source_start = self.first_start
@@ -66,7 +68,9 @@ def find_inverted_repeat(
     database_prefix = work_dir / "ir_doubled"
     output_path = work_dir / "ir.blast.tsv"
     write_fasta(doubled, doubled_path)
-    runner.make_database(doubled_path, database_prefix, log_path=work_dir / "makeblastdb.ir.log")
+    runner.make_database(
+        doubled_path, database_prefix, log_path=work_dir / "makeblastdb.ir.log"
+    )
     runner._run(
         [
             str(runner.paths.blastn),
@@ -105,5 +109,9 @@ def find_inverted_repeat(
     if second_start > len(sequence):
         second_start -= len(sequence)
         second_end -= len(sequence)
-    return InvertedRepeat(first_start, first_end, min(second_start, second_end), max(second_start, second_end))
-
+    return InvertedRepeat(
+        first_start,
+        first_end,
+        min(second_start, second_end),
+        max(second_start, second_end),
+    )

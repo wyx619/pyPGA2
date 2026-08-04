@@ -1,4 +1,4 @@
-﻿from collections import Counter
+from collections import Counter
 from pathlib import Path
 
 from Bio.SeqFeature import CompoundLocation
@@ -13,13 +13,24 @@ def test_real_reference_is_extracted_into_all_legacy_query_groups() -> None:
     features = load_reference_features(ANGIOSPERM_REFERENCE)
     groups = group_reference_features(features)
 
-    assert Counter(feature.query_kind for feature in groups["nucleotide_gene"] + groups["nucleotide_rna"] + groups["protein_cds"] + groups["protein_exon"]) == {
+    assert Counter(
+        feature.query_kind
+        for feature in groups["nucleotide_gene"]
+        + groups["nucleotide_rna"]
+        + groups["protein_cds"]
+        + groups["protein_exon"]
+    ) == {
         "nucleotide_gene": 114,
         "nucleotide_rna": 40,
         "protein_cds": 80,
         "protein_exon": 26,
     }
-    assert set(groups) == {"nucleotide_gene", "nucleotide_rna", "protein_cds", "protein_exon"}
+    assert set(groups) == {
+        "nucleotide_gene",
+        "nucleotide_rna",
+        "protein_cds",
+        "protein_exon",
+    }
     all_queries = [feature for entries in groups.values() for feature in entries]
     assert len({feature.query_id for feature in all_queries}) == len(all_queries)
     assert any(feature.name == "trnH-GUG" for feature in all_queries)
@@ -53,7 +64,9 @@ def test_second_protein_exon_uses_legacy_phase_offset() -> None:
     rpl2_exon2 = next(
         feature
         for feature in features
-        if feature.name == "rpl2" and feature.query_kind == "protein_exon" and feature.exon_number == 2
+        if feature.name == "rpl2"
+        and feature.query_kind == "protein_exon"
+        and feature.exon_number == 2
     )
 
     assert len(rpl2_exon2.sequence) == 143
@@ -65,9 +78,9 @@ def test_origin_split_trna_is_merged_in_coding_order() -> None:
     trnh = [feature for feature in features if feature.name == "trnH-GUG"]
 
     assert len(trnh) == 2
-    assert {feature.query_kind for feature in trnh} == {"nucleotide_gene", "nucleotide_rna"}
+    assert {feature.query_kind for feature in trnh} == {
+        "nucleotide_gene",
+        "nucleotide_rna",
+    }
     assert {len(feature.sequence) for feature in trnh} == {74}
     assert all(isinstance(feature.location, CompoundLocation) for feature in trnh)
-
-
-

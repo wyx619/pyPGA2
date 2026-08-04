@@ -1,4 +1,4 @@
-﻿"""File discovery and sequence I/O helpers."""
+"""File discovery and sequence I/O helpers."""
 
 from __future__ import annotations
 
@@ -45,7 +45,11 @@ def discover_files(directory: Path, suffixes: frozenset[str]) -> list[Path]:
     if not directory.is_dir():
         raise InputError(f"Input path is not a directory: {directory}")
     return sorted(
-        (path for path in directory.iterdir() if path.is_file() and path.suffix.lower() in suffixes),
+        (
+            path
+            for path in directory.iterdir()
+            if path.is_file() and path.suffix.lower() in suffixes
+        ),
         key=lambda path: path.as_posix().casefold(),
     )
 
@@ -90,10 +94,15 @@ def _validated_sequence(record: SeqRecord, path: Path) -> Seq:
 
 
 def _source_qualifiers(record: SeqRecord) -> dict[str, list[str]]:
-    source = next((feature for feature in record.features if feature.type == "source"), None)
+    source = next(
+        (feature for feature in record.features if feature.type == "source"), None
+    )
     if source is None:
         return {}
-    return {key: [str(value) for value in values] for key, values in source.qualifiers.items()}
+    return {
+        key: [str(value) for value in values]
+        for key, values in source.qualifiers.items()
+    }
 
 
 def _genbank_target(record: SeqRecord, path: Path, fallback: str) -> TargetSequence:
@@ -105,13 +114,17 @@ def _genbank_target(record: SeqRecord, path: Path, fallback: str) -> TargetSeque
         description=record.description,
     )
     normalized.annotations = {
-        key: value for key, value in record.annotations.items() if key in _GENBANK_METADATA_KEYS
+        key: value
+        for key, value in record.annotations.items()
+        if key in _GENBANK_METADATA_KEYS
     }
     accessions = record.annotations.get("accessions")
     if accessions:
         normalized.annotations["accession"] = str(accessions[0])
     normalized.dbxrefs = list(record.dbxrefs)
-    return TargetSequence(path=path, record=normalized, source_qualifiers=_source_qualifiers(record))
+    return TargetSequence(
+        path=path, record=normalized, source_qualifiers=_source_qualifiers(record)
+    )
 
 
 def read_targets(path: Path) -> list[TargetSequence]:
@@ -129,7 +142,9 @@ def read_targets(path: Path) -> list[TargetSequence]:
             try:
                 records = list(SeqIO.parse(target_path, "fasta"))
             except Exception as error:
-                raise InputError(f"Unable to parse FASTA file {target_path}: {error}") from error
+                raise InputError(
+                    f"Unable to parse FASTA file {target_path}: {error}"
+                ) from error
             if not records:
                 raise InputError(f"FASTA file contains no records: {target_path}")
             identifier = normalize_identifier(target_path.stem)
@@ -143,7 +158,9 @@ def read_targets(path: Path) -> list[TargetSequence]:
             continue
 
         for index, record in enumerate(read_genbank(target_path), start=1):
-            targets.append(_genbank_target(record, target_path, f"{target_path.stem}_{index}"))
+            targets.append(
+                _genbank_target(record, target_path, f"{target_path.stem}_{index}")
+            )
     if not targets:
         raise InputError(f"No FASTA or GenBank files found in target directory: {path}")
     return targets
@@ -152,4 +169,3 @@ def read_targets(path: Path) -> list[TargetSequence]:
 def write_fasta(record: SeqRecord, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     SeqIO.write(record, path, "fasta")
-

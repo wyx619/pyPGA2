@@ -1,4 +1,4 @@
-﻿"""Normalize and filter BLAST hits before feature reconstruction."""
+"""Normalize and filter BLAST hits before feature reconstruction."""
 
 from __future__ import annotations
 
@@ -30,7 +30,9 @@ def feature_index(features: list[ReferenceFeature]) -> dict[str, ReferenceFeatur
     return index
 
 
-def select_best_hits(hits: list[BlastHit], features: list[ReferenceFeature]) -> list[MatchedFeature]:
+def select_best_hits(
+    hits: list[BlastHit], features: list[ReferenceFeature]
+) -> list[MatchedFeature]:
     """Select the best HSP per generated query and target sequence.
 
     PGA v2 sorts outfmt-6 rows by query, subject, identity, and alignment length
@@ -68,7 +70,9 @@ def passes_identity_threshold(match: MatchedFeature, config: AnnotationConfig) -
     return match.hit.identity >= config.effective_protein_identity_minimum
 
 
-def filter_matches(matches: list[MatchedFeature], config: AnnotationConfig) -> tuple[list[MatchedFeature], list[str]]:
+def filter_matches(
+    matches: list[MatchedFeature], config: AnnotationConfig
+) -> tuple[list[MatchedFeature], list[str]]:
     """Filter low-identity protein hits and return compatibility-oriented warnings."""
     selected: list[MatchedFeature] = []
     warnings: list[str] = []
@@ -82,4 +86,3 @@ def filter_matches(matches: list[MatchedFeature], config: AnnotationConfig) -> t
                 f"Warning: {match.reference.name} has not been annotated due to low similarity with reference!"
             )
     return selected, warnings
-

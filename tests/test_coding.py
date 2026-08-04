@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 from Bio.Seq import Seq
 from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
@@ -36,7 +36,9 @@ def _match(
         location=SimpleLocation(0, 30, strand=1),
         sequence=Seq("M" * 10),
         query_kind="protein_cds",
-        nucleotide_sequence=Seq(nucleotide_sequence) if nucleotide_sequence is not None else None,
+        nucleotide_sequence=Seq(nucleotide_sequence)
+        if nucleotide_sequence is not None
+        else None,
         source_feature=SeqFeature(SimpleLocation(0, 30, strand=1), type="CDS"),
     )
     alignment_length = abs(subject_end - subject_start) + 1
@@ -59,7 +61,9 @@ def _match(
 
 def test_preserves_a_complete_forward_protein_hsp() -> None:
     coding = "ATG" + "AAA" * 8 + "TAA"
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("CCC" * 4 + coding), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("CCC" * 4 + coding), id="target")
+    )
     match = _match(
         target,
         subject_start=13,
@@ -78,7 +82,12 @@ def test_preserves_a_complete_reverse_protein_hsp() -> None:
     feature_end = feature_start + len(coding)
     target = TargetSequence(
         Path("target.fasta"),
-        SeqRecord(Seq("C" * feature_start + str(Seq(coding).reverse_complement()) + "CCC" * 4), id="target"),
+        SeqRecord(
+            Seq(
+                "C" * feature_start + str(Seq(coding).reverse_complement()) + "CCC" * 4
+            ),
+            id="target",
+        ),
     )
     match = _match(
         target,
@@ -113,7 +122,9 @@ def test_recovers_reverse_cds_terminus_after_an_incomplete_protein_hsp() -> None
 
 
 def test_recovers_missing_terminal_exon_from_outer_gene_boundary() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 2000), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 2000), id="target")
+    )
     exon = ReferenceFeature(
         name="petB",
         kind="CDS",
@@ -135,14 +146,18 @@ def test_recovers_missing_terminal_exon_from_outer_gene_boundary() -> None:
 
 
 def test_rejects_noncanonical_hsp_when_the_perl_terminal_scan_has_no_stop() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("CCC" * 300), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("CCC" * 300), id="target")
+    )
     match = _match(target, subject_start=301, subject_end=360)
 
     assert recover_single_exon_cds_location(target, match) is None
 
 
 def test_repetitive_alignment_does_not_count_all_optimal_paths() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 10_000), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 10_000), id="target")
+    )
     match = _match(
         target,
         subject_start=5_000,
@@ -157,7 +172,9 @@ def test_repetitive_alignment_does_not_count_all_optimal_paths() -> None:
 
 
 def test_missing_exon_uses_oriented_hsp_when_gene_boundary_is_unavailable() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target")
+    )
     source_location = CompoundLocation(
         [SimpleLocation(0, 30, strand=1), SimpleLocation(100, 130, strand=1)],
         operator="join",
@@ -175,7 +192,9 @@ def test_missing_exon_uses_oriented_hsp_when_gene_boundary_is_unavailable() -> N
     )
     match = MatchedFeature(
         reference,
-        BlastHit(reference.query_id, "target", 99.0, 30, 0, 0, 1, 10, 20, 49, 0.0, 100.0),
+        BlastHit(
+            reference.query_id, "target", 99.0, 30, 0, 0, 1, 10, 20, 49, 0.0, 100.0
+        ),
     )
 
     parts = recover_spliced_cds_parts(target, [match])
@@ -184,7 +203,9 @@ def test_missing_exon_uses_oriented_hsp_when_gene_boundary_is_unavailable() -> N
 
 
 def test_phase_branch_requires_a_complete_coding_sequence() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("ATGAAATAA"), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("ATGAAATAA"), id="target")
+    )
     recovery = _SplicedCdsRecovery(target, (), {}, None)
 
     assert recovery._is_complete_cds([SimpleLocation(0, 9, strand=1)])
@@ -192,7 +213,9 @@ def test_phase_branch_requires_a_complete_coding_sequence() -> None:
 
 
 def test_negative_phase_one_uses_the_nucleotide_gene_terminal_anchor() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 2_000), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 2_000), id="target")
+    )
     source = (
         SimpleLocation(1_000, 1_145, strand=-1),
         SimpleLocation(500, 910, strand=-1),
@@ -210,7 +233,7 @@ def test_negative_phase_one_uses_the_nucleotide_gene_terminal_anchor() -> None:
         [SimpleLocation(1_306, 1_451, strand=-1), SimpleLocation(597, 1_067, strand=-1)]
     )
 
-    assert parts == [SimpleLocation(1_306, 1_451, strand=-1), SimpleLocation(657, 1_067, strand=-1)]
-
-
-
+    assert parts == [
+        SimpleLocation(1_306, 1_451, strand=-1),
+        SimpleLocation(657, 1_067, strand=-1),
+    ]

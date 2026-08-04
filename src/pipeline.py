@@ -1,4 +1,4 @@
-﻿"""Orchestration entry points for the Python annotation engine."""
+"""Orchestration entry points for the Python annotation engine."""
 
 from __future__ import annotations
 
@@ -28,7 +28,9 @@ class PreflightReport:
 
 def _load_inputs(
     config: AnnotationConfig,
-) -> tuple[list[ReferenceFeature], list[TargetSequence], dict[str, list[ReferenceFeature]]]:
+) -> tuple[
+    list[ReferenceFeature], list[TargetSequence], dict[str, list[ReferenceFeature]]
+]:
     """Load and validate every immutable input shared by preflight and annotation."""
     features = load_reference_features(config.reference_dir)
     targets = read_targets(config.target_dir)
@@ -43,21 +45,30 @@ def preflight(config: AnnotationConfig) -> PreflightReport:
     return PreflightReport(
         reference_feature_count=len(features),
         target_count=len(targets),
-        query_group_counts={name: len(entries) for name, entries in sorted(groups.items())},
+        query_group_counts={
+            name: len(entries) for name, entries in sorted(groups.items())
+        },
     )
 
 
 def _paths_overlap(first: Path, second: Path) -> bool:
-    return first == second or first.is_relative_to(second) or second.is_relative_to(first)
+    return (
+        first == second or first.is_relative_to(second) or second.is_relative_to(first)
+    )
 
 
 def _validate_output_scope(config: AnnotationConfig) -> Path:
     """Reject an output location that could delete or contaminate an input tree."""
-    output = validate_output_directory(config.output_dir, overwrite=config.overwrite)
-    for label, input_path in (("reference", config.reference_dir), ("target", config.target_dir)):
+    output = validate_output_directory(config.output_dir)
+    for label, input_path in (
+        ("reference", config.reference_dir),
+        ("target", config.target_dir),
+    ):
         resolved_input = input_path.expanduser().resolve()
         if _paths_overlap(output, resolved_input):
-            raise OutputError(f"Output directory must not overlap the {label} directory: {config.output_dir}")
+            raise OutputError(
+                f"Output directory must not overlap the {label} directory: {config.output_dir}"
+            )
     return output
 
 
@@ -87,16 +98,26 @@ def annotate(config: AnnotationConfig) -> list[AnnotationResult]:
     output = _validate_output_scope(config)
     output_parent = output.parent
     output_parent.mkdir(parents=True, exist_ok=True)
-    query_features = [feature for entries in query_groups.values() for feature in entries]
+    query_features = [
+        feature for entries in query_groups.values() for feature in entries
+    ]
     # PGA builds its missing-name report from two query tables: RNA names
     # first, then protein-coding names, preserving each table's first row.
     reference_gene_names = list(
-        dict.fromkeys(feature.name for feature in _features if feature.kind in {"tRNA", "rRNA"})
-    ) + list(dict.fromkeys(feature.name for feature in _features if feature.kind in {"gene", "CDS"}))
+        dict.fromkeys(
+            feature.name for feature in _features if feature.kind in {"tRNA", "rRNA"}
+        )
+    ) + list(
+        dict.fromkeys(
+            feature.name for feature in _features if feature.kind in {"gene", "CDS"}
+        )
+    )
     output_stems = _output_stems(targets)
     results: list[AnnotationResult] = []
 
-    with TemporaryDirectory(prefix=f".{output.name}.pga2-", dir=output_parent) as temporary_directory:
+    with TemporaryDirectory(
+        prefix=f".{output.name}.pga2-", dir=output_parent
+    ) as temporary_directory:
         workspace = Path(temporary_directory)
         staged_output = workspace / "output"
         staged_output.mkdir()
@@ -136,6 +157,5 @@ def annotate(config: AnnotationConfig) -> list[AnnotationResult]:
             )
             results.append(result)
 
-        replace_output_directory(staged_output, output, overwrite=config.overwrite)
+        replace_output_directory(staged_output, output)
     return results
-

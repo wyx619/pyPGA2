@@ -1,4 +1,4 @@
-﻿"""Validated configuration shared by the command line and annotation pipeline."""
+"""Validated configuration shared by the command line and annotation pipeline."""
 
 from __future__ import annotations
 
@@ -28,7 +28,9 @@ class CoverageRange:
             raise ConfigurationError(message) from error
 
         if minimum < 0 or maximum <= 0 or minimum > maximum:
-            raise ConfigurationError("qcoverage must satisfy 0 <= minimum <= maximum and maximum > 0")
+            raise ConfigurationError(
+                "qcoverage must satisfy 0 <= minimum <= maximum and maximum > 0"
+            )
 
         return cls(minimum=minimum, maximum=maximum)
 
@@ -51,7 +53,6 @@ class AnnotationConfig:
     qcoverage: CoverageRange = CoverageRange()
     topology: str = "circular"
     warning_prefix: str = "warning"
-    overwrite: bool = True
 
     def __post_init__(self) -> None:
         if self.inverted_repeat_minimum < 1:
@@ -63,7 +64,10 @@ class AnnotationConfig:
         if not self.warning_prefix.strip():
             raise ConfigurationError("warning must not be empty")
         warning_path = Path(self.warning_prefix)
-        if warning_path.name != self.warning_prefix or self.warning_prefix in {".", ".."}:
+        if warning_path.name != self.warning_prefix or self.warning_prefix in {
+            ".",
+            "..",
+        }:
             raise ConfigurationError("warning must be a file-name prefix, not a path")
 
     @property
@@ -82,4 +86,3 @@ class AnnotationConfig:
         """
 
         return 40.0
-

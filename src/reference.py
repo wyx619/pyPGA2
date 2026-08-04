@@ -1,4 +1,4 @@
-﻿"""Extract reference features and BLAST query sequences from GenBank records."""
+"""Extract reference features and BLAST query sequences from GenBank records."""
 
 from __future__ import annotations
 
@@ -23,7 +23,11 @@ def _qualifier(feature: SeqFeature, key: str) -> str | None:
 
 
 def _gene_name(feature: SeqFeature) -> str | None:
-    return _qualifier(feature, "gene") or _qualifier(feature, "locus_tag") or _qualifier(feature, "label")
+    return (
+        _qualifier(feature, "gene")
+        or _qualifier(feature, "locus_tag")
+        or _qualifier(feature, "label")
+    )
 
 
 def _feature_kind(feature: SeqFeature) -> FeatureKind | None:
@@ -102,13 +106,19 @@ def _logical_features(record: SeqRecord) -> list[SeqFeature]:
         strand = start_edge.location.strand
         if strand != end_edge.location.strand or strand not in {-1, 1}:
             continue
-        ordered = [end_edge.location, start_edge.location] if strand > 0 else [start_edge.location, end_edge.location]
+        ordered = (
+            [end_edge.location, start_edge.location]
+            if strand > 0
+            else [start_edge.location, end_edge.location]
+        )
         merged = SeqFeature(
             location=CompoundLocation(ordered, operator="join"),
             type=start_edge.type,
             qualifiers=dict(start_edge.qualifiers),
         )
-        first_index = min(record.features.index(start_edge), record.features.index(end_edge))
+        first_index = min(
+            record.features.index(start_edge), record.features.index(end_edge)
+        )
         merged_for[first_index] = merged
         consumed.update({id(start_edge), id(end_edge)})
 
@@ -237,7 +247,9 @@ def extract_reference_features(records: list[SeqRecord]) -> list[ReferenceFeatur
                                 source_feature=feature,
                             )
                         )
-    return [replace(feature, source_order=index) for index, feature in enumerate(features)]
+    return [
+        replace(feature, source_order=index) for index, feature in enumerate(features)
+    ]
 
 
 def load_reference_features(reference_dir: Path) -> list[ReferenceFeature]:
@@ -245,22 +257,30 @@ def load_reference_features(reference_dir: Path) -> list[ReferenceFeature]:
     for path in discover_genbank_files(reference_dir):
         all_features.extend(extract_reference_features(read_genbank(path)))
     if not all_features:
-        raise ValueError(f"No supported gene/CDS/tRNA/rRNA features found in {reference_dir}")
+        raise ValueError(
+            f"No supported gene/CDS/tRNA/rRNA features found in {reference_dir}"
+        )
     return all_features
 
 
-def unique_reference_features(features: list[ReferenceFeature]) -> list[ReferenceFeature]:
+def unique_reference_features(
+    features: list[ReferenceFeature],
+) -> list[ReferenceFeature]:
     """Prefer one stable query per logical reference key and query class."""
     selected: dict[tuple[str, str, str], ReferenceFeature] = {}
     for feature in features:
         key = (feature.reference_key, feature.query_kind, str(feature.sequence))
         selected.setdefault(key, feature)
-    return sorted(selected.values(), key=lambda item: (item.query_kind, item.reference_key, item.record_id))
+    return sorted(
+        selected.values(),
+        key=lambda item: (item.query_kind, item.reference_key, item.record_id),
+    )
 
 
-def group_reference_features(features: list[ReferenceFeature]) -> dict[str, list[ReferenceFeature]]:
+def group_reference_features(
+    features: list[ReferenceFeature],
+) -> dict[str, list[ReferenceFeature]]:
     groups: dict[str, list[ReferenceFeature]] = defaultdict(list)
     for feature in unique_reference_features(features):
         groups[feature.query_kind].append(feature)
     return dict(groups)
-

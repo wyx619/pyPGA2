@@ -1,4 +1,4 @@
-﻿"""Domain models used to keep parsing and annotation logic independent of I/O."""
+"""Domain models used to keep parsing and annotation logic independent of I/O."""
 
 from __future__ import annotations
 
@@ -41,7 +41,9 @@ class ReferenceFeature:
 
     @property
     def reference_key(self) -> str:
-        return self.name if self.exon_number is None else f"{self.name}-{self.exon_number}"
+        return (
+            self.name if self.exon_number is None else f"{self.name}-{self.exon_number}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +66,9 @@ class BlastHit:
     @property
     def query_coverage(self) -> float:
         """Alignment length divided by the query length is filled by the caller."""
-        raise AttributeError("query_coverage needs a query length; use coverage(query_length)")
+        raise AttributeError(
+            "query_coverage needs a query length; use coverage(query_length)"
+        )
 
     def coverage(self, query_length: int) -> float:
         if query_length <= 0:
@@ -77,7 +81,9 @@ class BlastHit:
 
     @property
     def subject_interval(self) -> tuple[int, int]:
-        return min(self.subject_start, self.subject_end), max(self.subject_start, self.subject_end)
+        return min(self.subject_start, self.subject_end), max(
+            self.subject_start, self.subject_end
+        )
 
 
 @dataclass(slots=True)
@@ -106,4 +112,3 @@ class AnnotationResult:
     warnings: list[str] = field(default_factory=list)
     hits: list[BlastHit] = field(default_factory=list)
     reference_gene_count: int = 0
-

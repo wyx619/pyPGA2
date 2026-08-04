@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 from Bio.Seq import Seq
 from Bio.SeqFeature import SimpleLocation
@@ -20,11 +20,26 @@ def _reference(name: str = "psbA", query_kind: str = "protein_cds") -> Reference
 
 
 def _hit(query_id: str, identity: float, length: int) -> BlastHit:
-    return BlastHit(query_id, "target", identity, length, 0, 0, 1, length, 20, 20 + length, 1e-20, 100.0)
+    return BlastHit(
+        query_id,
+        "target",
+        identity,
+        length,
+        0,
+        0,
+        1,
+        length,
+        20,
+        20 + length,
+        1e-20,
+        100.0,
+    )
 
 
 def _config() -> AnnotationConfig:
-    return AnnotationConfig(Path("reference"), Path("target"), Path("gb"), Path("blast"))
+    return AnnotationConfig(
+        Path("reference"), Path("target"), Path("gb"), Path("blast")
+    )
 
 
 def test_select_best_hits_prefers_identity_then_alignment_length() -> None:
@@ -49,7 +64,9 @@ def test_low_identity_protein_match_generates_warning() -> None:
     selected, warnings = filter_matches([match], _config())
 
     assert not selected
-    assert warnings == ["Warning: psbA has not been annotated due to low similarity with reference!"]
+    assert warnings == [
+        "Warning: psbA has not been annotated due to low similarity with reference!"
+    ]
 
 
 def test_legacy_pidentity_argument_does_not_change_the_effective_threshold() -> None:
@@ -78,6 +95,3 @@ def test_ycf_low_identity_remains_annotatable() -> None:
 
     assert selected == [match]
     assert not warnings
-
-
-

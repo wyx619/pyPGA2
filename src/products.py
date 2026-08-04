@@ -1,4 +1,4 @@
-﻿"""Canonical product names preserved from PGA v2.0 output semantics."""
+"""Canonical product names preserved from PGA v2.0 output semantics."""
 
 PRODUCT_NAMES: dict[str, str] = {
     "accD": "acetyl-CoA carboxylase carboxyltransferase beta subunit",
@@ -127,4 +127,3 @@ PRODUCT_NAMES: dict[str, str] = {
     "trnW-CCA": "tRNA-Trp",
     "trnY-GUA": "tRNA-Tyr",
 }
-

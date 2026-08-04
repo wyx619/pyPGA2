@@ -1,4 +1,4 @@
-﻿"""Output helpers for annotated records and run diagnostics."""
+"""Output helpers for annotated records and run diagnostics."""
 
 from __future__ import annotations
 
@@ -41,15 +41,26 @@ def write_warnings(
         for warning in result.warnings:
             handle.write(f"{warning.rstrip()}\n")
         if reference_gene_names is None:
-            handle.write(f"Total number of genes annotated in the target plastome: {result.reference_gene_count}.\n")
+            handle.write(
+                f"Total number of genes annotated in the target plastome: {result.reference_gene_count}.\n"
+            )
             return
 
-        reference_names = list(dict.fromkeys(name for name in reference_gene_names if name))
+        reference_names = list(
+            dict.fromkeys(name for name in reference_gene_names if name)
+        )
         annotated_names = _annotated_gene_names(result)
-        missing_names = [name for name in reference_names if name not in annotated_names]
-        handle.write(f"Total number of genes in the reference plastome(s): {len(reference_names)}.\n")
-        handle.write(f"Total number of genes annotated in the target plastome: {len(annotated_names)}.\n")
-        handle.write("All gene names from the reference plastome(s) that were not annotated in the target plastome:\n")
+        missing_names = [
+            name for name in reference_names if name not in annotated_names
+        ]
+        handle.write(
+            f"Total number of genes in the reference plastome(s): {len(reference_names)}.\n"
+        )
+        handle.write(
+            f"Total number of genes annotated in the target plastome: {len(annotated_names)}.\n"
+        )
+        handle.write(
+            "All gene names from the reference plastome(s) that were not annotated in the target plastome:\n"
+        )
         handle.write("".join(f"{name}\t" for name in missing_names))
         handle.write("\n\n")
-

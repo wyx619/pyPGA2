@@ -1,4 +1,4 @@
-﻿"""Run the Perl oracle and Python implementation on the same isolated inputs.
+"""Run the Perl oracle and Python implementation on the same isolated inputs.
 
 This module is intentionally kept under ``tests``: it is a migration tool, not
 part of the production annotation API.  The Perl program writes temporary
@@ -138,7 +138,9 @@ def _run_perl(
         discovered_perl = shutil.which("perl.exe") or shutil.which("perl")
         perl_path = Path(discovered_perl) if discovered_perl else None
     if perl_path is None or not perl_path.is_file():
-        raise ParityError("Perl executable not found; set PGA2_PERL_EXE or add Perl to PATH")
+        raise ParityError(
+            "Perl executable not found; set PGA2_PERL_EXE or add Perl to PATH"
+        )
     script_path = PROJECT_DIR / "validation" / "PGA_v2.pl"
     if not script_path.is_file():
         raise ParityError(f"Perl oracle not found: {script_path}")
@@ -179,17 +181,25 @@ def _run_perl(
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()
-        raise ParityError(f"Perl oracle failed with exit code {completed.returncode}: {detail}")
+        raise ParityError(
+            f"Perl oracle failed with exit code {completed.returncode}: {detail}"
+        )
     return completed
 
 
 def _normalize_text(path: Path) -> str:
     if not path.is_file():
         return ""
-    return path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return (
+        path.read_text(encoding="utf-8", errors="replace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
 
 
-def _warning_differences(perl_output: Path, python_output: Path, warning_name: str) -> tuple[str, ...]:
+def _warning_differences(
+    perl_output: Path, python_output: Path, warning_name: str
+) -> tuple[str, ...]:
     expected = _normalize_text(perl_output / f"{warning_name}.log")
     actual = _normalize_text(python_output / f"{warning_name}.log")
     if expected == actual:
@@ -201,7 +211,9 @@ def _warning_differences(perl_output: Path, python_output: Path, warning_name: s
         left = expected_lines[index] if index < len(expected_lines) else "<missing>"
         right = actual_lines[index] if index < len(actual_lines) else "<missing>"
         if left != right:
-            differences.append(f"warning line {index + 1}: expected {left!r}, actual {right!r}")
+            differences.append(
+                f"warning line {index + 1}: expected {left!r}, actual {right!r}"
+            )
     return tuple(differences)
 
 
@@ -283,7 +295,9 @@ def run_parity(
             differences = semantic_differences(expected, actual)
             if differences:
                 feature_differences[name] = tuple(differences)
-        warning_differences = _warning_differences(perl_output, python_output, options.warning_prefix)
+        warning_differences = _warning_differences(
+            perl_output, python_output, options.warning_prefix
+        )
         return ParityReport(
             options=options,
             records=records,
@@ -304,8 +318,18 @@ def _format_options(options: ParityOptions) -> str:
 
 
 @click.command("parity")
-@click.option("--reference", required=True, type=click.Path(path_type=Path), help="Reference GenBank directory.")
-@click.option("--target", required=True, type=click.Path(path_type=Path), help="Target FASTA directory.")
+@click.option(
+    "--reference",
+    required=True,
+    type=click.Path(path_type=Path),
+    help="Reference GenBank directory.",
+)
+@click.option(
+    "--target",
+    required=True,
+    type=click.Path(path_type=Path),
+    help="Target FASTA directory.",
+)
 @click.option(
     "--blast-dir",
     type=click.Path(path_type=Path),
@@ -313,14 +337,29 @@ def _format_options(options: ParityOptions) -> str:
     show_default=True,
     help="Directory containing BLAST+ executables.",
 )
-@click.option("--matrix", is_flag=True, help="Run the one-dimensional compatibility matrix.")
-@click.option("--interactions", is_flag=True, help="Run targeted combinations of compatibility switches.")
+@click.option(
+    "--matrix", is_flag=True, help="Run the one-dimensional compatibility matrix."
+)
+@click.option(
+    "--interactions",
+    is_flag=True,
+    help="Run targeted combinations of compatibility switches.",
+)
 @click.option("--ir", type=click.IntRange(min=1), default=1000, show_default=True)
-@click.option("--pidentity", type=click.IntRange(min=0, max=100), default=40, show_default=True)
+@click.option(
+    "--pidentity", type=click.IntRange(min=0, max=100), default=40, show_default=True
+)
 @click.option("--link", type=click.Choice(("Y", "N")), default="Y", show_default=True)
-@click.option("--redundancy", type=click.Choice(("Y", "N")), default="N", show_default=True)
+@click.option(
+    "--redundancy", type=click.Choice(("Y", "N")), default="N", show_default=True
+)
 @click.option("--qcoverage", default="0.5,2.0", show_default=True)
-@click.option("--form", type=click.Choice(("circular", "linear")), default="circular", show_default=True)
+@click.option(
+    "--form",
+    type=click.Choice(("circular", "linear")),
+    default="circular",
+    show_default=True,
+)
 def parity_command(
     reference: Path,
     target: Path,
@@ -387,6 +426,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-

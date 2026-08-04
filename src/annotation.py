@@ -1,4 +1,4 @@
-﻿"""Resolve selected BLAST evidence into final annotation decisions.
+"""Resolve selected BLAST evidence into final annotation decisions.
 
 The legacy program interleaves evidence parsing, coordinate recovery and
 GenBank printing.  This module keeps the same biological decision points but
@@ -77,9 +77,21 @@ class LocusEvidence:
         return cls(
             name=name,
             matches=ordered,
-            gene_matches=tuple(match for match in ordered if match.reference.query_kind == "nucleotide_gene"),
-            protein_matches=tuple(match for match in ordered if match.reference.query_kind == "protein_cds"),
-            rna_matches=tuple(match for match in ordered if match.reference.query_kind == "nucleotide_rna"),
+            gene_matches=tuple(
+                match
+                for match in ordered
+                if match.reference.query_kind == "nucleotide_gene"
+            ),
+            protein_matches=tuple(
+                match
+                for match in ordered
+                if match.reference.query_kind == "protein_cds"
+            ),
+            rna_matches=tuple(
+                match
+                for match in ordered
+                if match.reference.query_kind == "nucleotide_rna"
+            ),
             cds_groups=_compound_groups(ordered, query_kind="protein_exon"),
             rna_groups=_compound_groups(ordered, query_kind="nucleotide_rna"),
         )
@@ -90,26 +102,44 @@ class LocusEvidence:
 
     @property
     def simple_protein_matches(self) -> tuple[MatchedFeature, ...]:
-        return tuple(match for match in self.protein_matches if not _has_compound_source(match))
+        return tuple(
+            match for match in self.protein_matches if not _has_compound_source(match)
+        )
 
     @property
     def mode(self) -> LocusMode:
         if self.cds_groups:
-            return LocusMode.TRANS_SPLICED_CDS if self.simple_protein_matches else LocusMode.SPLICED_CDS
+            return (
+                LocusMode.TRANS_SPLICED_CDS
+                if self.simple_protein_matches
+                else LocusMode.SPLICED_CDS
+            )
         if self.rna_groups:
             return LocusMode.SPLICED_RNA
-        return LocusMode.SINGLE_RNA if self.rna_kind is not None else LocusMode.SINGLE_CDS
+        return (
+            LocusMode.SINGLE_RNA if self.rna_kind is not None else LocusMode.SINGLE_CDS
+        )
 
     @property
     def product(self) -> str | None:
-        return next((match.reference.product for match in self.matches if match.reference.product), None)
+        return next(
+            (
+                match.reference.product
+                for match in self.matches
+                if match.reference.product
+            ),
+            None,
+        )
 
 
 def _catalog(matches: list[MatchedFeature]) -> list[LocusEvidence]:
     by_name: dict[str, list[MatchedFeature]] = defaultdict(list)
     for match in matches:
         by_name[match.reference.name].append(match)
-    return [LocusEvidence.from_matches(name, entries) for name, entries in sorted(by_name.items())]
+    return [
+        LocusEvidence.from_matches(name, entries)
+        for name, entries in sorted(by_name.items())
+    ]
 
 
 def _has_compound_source(match: MatchedFeature) -> bool:
@@ -153,8 +183,12 @@ def _full_nucleotide_query_location(match: MatchedFeature) -> SimpleLocation:
     before = hit.query_start - 1
     after = len(match.reference.sequence) - hit.query_end
     if hit.subject_strand > 0:
-        return SimpleLocation(hit.subject_start - before - 1, hit.subject_end + after, strand=1)
-    return SimpleLocation(hit.subject_end - after - 1, hit.subject_start + before, strand=-1)
+        return SimpleLocation(
+            hit.subject_start - before - 1, hit.subject_end + after, strand=1
+        )
+    return SimpleLocation(
+        hit.subject_end - after - 1, hit.subject_start + before, strand=-1
+    )
 
 
 def _lost_single_intron(parts: list[SimpleLocation]) -> bool:
@@ -178,7 +212,9 @@ def _lost_intron_index(parts: list[SimpleLocation]) -> int | None:
     return None
 
 
-def _translated_intron_has_stop(sequence: str, first: SimpleLocation, second: SimpleLocation) -> bool:
+def _translated_intron_has_stop(
+    sequence: str, first: SimpleLocation, second: SimpleLocation
+) -> bool:
     """Apply PGA's negative-strand intron translation check."""
     if first.strand != -1 or second.strand != -1:
         return True
@@ -191,6 +227,8 @@ def _translated_intron_has_stop(sequence: str, first: SimpleLocation, second: Si
         and str(Seq(intron[offset : offset + 3]).translate(table=11)) == "*"
         for offset in range(0, len(intron), 3)
     )
+
+
 def _location_length(location: object) -> int:
     if isinstance(location, CompoundLocation):
         return sum(int(part.end) - int(part.start) for part in location.parts)
@@ -210,7 +248,9 @@ def _legacy_coverage_length(location: object) -> int:
     one base larger for each simple component.
     """
     if isinstance(location, CompoundLocation):
-        return sum(max(0, int(part.end) - int(part.start) - 1) for part in location.parts)
+        return sum(
+            max(0, int(part.end) - int(part.start) - 1) for part in location.parts
+        )
     return max(0, int(location.end) - int(location.start) - 1)
 
 
@@ -225,7 +265,9 @@ def _map_location(
     if isinstance(location, CompoundLocation):
         return CompoundLocation(
             [
-                _map_location(part, repeat, from_first=from_first, sequence_length=sequence_length)
+                _map_location(
+                    part, repeat, from_first=from_first, sequence_length=sequence_length
+                )
                 for part in location.parts
             ],
             operator=location.operator,
@@ -258,7 +300,11 @@ def _resolution_key(feature: ResolvedFeature) -> tuple[str, str, str, str | None
 
 def _reference_order(match: MatchedFeature) -> tuple[str, int, int]:
     source = match.reference.source_feature
-    start = int(source.location.start) if source is not None and source.location is not None else -1
+    start = (
+        int(source.location.start)
+        if source is not None and source.location is not None
+        else -1
+    )
     return match.reference.record_id, match.reference.source_order, start
 
 
@@ -321,32 +367,43 @@ class AnnotationResolver:
         if self.warnings is not None and message not in self.warnings:
             self.warnings.append(message)
 
-    def _coverage_warning(self, name: str, location: object, reference_length: int, label: str) -> None:
+    def _coverage_warning(
+        self, name: str, location: object, reference_length: int, label: str
+    ) -> None:
         if reference_length <= 0:
             return
         ratio = _legacy_coverage_length(location) / reference_length
         if self.config.qcoverage.minimum < ratio < self.config.qcoverage.maximum:
             return
-        if ratio <= self.config.qcoverage.minimum:
-            bound = "less than"
-        else:
-            bound = "more than"
-        action = "need to be checked" if self.config.retain_redundant_cds else "has not been annotated"
+        bound = "less than" if ratio <= self.config.qcoverage.minimum else "more than"
+        action = (
+            "need to be checked"
+            if self.config.retain_redundant_cds
+            else "has not been annotated"
+        )
         feature_kind = "rRNA" if label.endswith("rRNA") else "PCG"
-        boundary = self.config.qcoverage.minimum if bound == "less than" else self.config.qcoverage.maximum
+        boundary = (
+            self.config.qcoverage.minimum
+            if bound == "less than"
+            else self.config.qcoverage.maximum
+        )
         self._warning_once(
             f"Warning: {name} ({label}) {action} due to query coverage per annotated "
             f"{feature_kind} {bound} {boundary:g}!"
         )
 
-    def _noncanonical_start_warning(self, name: str, location: object, label: str) -> None:
+    def _noncanonical_start_warning(
+        self, name: str, location: object, label: str
+    ) -> None:
         if location.strand not in {-1, 1}:
             return
         coding = str(location.extract(self.target.sequence)).upper()
         if coding[:3] in CANONICAL_START_CODONS:
             return
         direction = "positive" if location.strand == 1 else "negative"
-        self._warning_once(f"Warning: {name} ({direction} {label}) has non-canonical start codon!")
+        self._warning_once(
+            f"Warning: {name} ({direction} {label}) has non-canonical start codon!"
+        )
 
     def _resolve_single_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
         resolved: list[ResolvedFeature] = []
@@ -371,10 +428,14 @@ class AnnotationResolver:
             ):
                 continue
             self._noncanonical_start_warning(evidence.name, location, "no-intron PCG")
-            repeat_eligible = is_complete_cds_sequence(location.extract(self.target.sequence))
+            repeat_eligible = is_complete_cds_sequence(
+                location.extract(self.target.sequence)
+            )
             resolved.extend(
                 (
-                    ResolvedFeature(evidence.name, "gene", location, repeat_eligible=repeat_eligible),
+                    ResolvedFeature(
+                        evidence.name, "gene", location, repeat_eligible=repeat_eligible
+                    ),
                     ResolvedFeature(
                         evidence.name,
                         "CDS",
@@ -420,7 +481,8 @@ class AnnotationResolver:
             and isinstance(source.location, CompoundLocation)
             and len(source.location.parts) == 2
             and {match.reference.exon_number for match in exon_matches} == {2}
-            and int(source.location.parts[0].end) - int(source.location.parts[0].start) >= _MINIMUM_CDS_LENGTH
+            and int(source.location.parts[0].end) - int(source.location.parts[0].start)
+            >= _MINIMUM_CDS_LENGTH
             and complete_match is not None
             and complete_match.hit.query_start > 1
         ):
@@ -428,29 +490,43 @@ class AnnotationResolver:
             # within the reference.  It cannot witness a start boundary, so
             # PGA rejects this partial two-exon reconstruction.
             return []
-        if len(exon_matches) >= 2 and source is not None and isinstance(source.location, CompoundLocation):
+        if (
+            len(exon_matches) >= 2
+            and source is not None
+            and isinstance(source.location, CompoundLocation)
+        ):
             observed_numbers = {match.reference.exon_number for match in exon_matches}
             missing = [
                 index
                 for index, part in enumerate(source.location.parts, start=1)
-                if index not in observed_numbers and int(part.end) - int(part.start) >= 60
+                if index not in observed_numbers
+                and int(part.end) - int(part.start) >= 60
             ]
             if missing:
                 missing_number = min(missing)
                 preceding = [
                     match
                     for match in exon_matches
-                    if match.reference.exon_number is not None and match.reference.exon_number < missing_number
+                    if match.reference.exon_number is not None
+                    and match.reference.exon_number < missing_number
                 ]
                 if preceding:
                     retained = max(
                         preceding,
-                        key=lambda match: (match.reference.exon_number or 0, match.hit.alignment_length, match.hit.identity),
+                        key=lambda match: (
+                            match.reference.exon_number or 0,
+                            match.hit.alignment_length,
+                            match.hit.identity,
+                        ),
                     )
                 else:
                     retained = min(
                         exon_matches,
-                        key=lambda match: (match.reference.exon_number or 0, -match.hit.alignment_length, -match.hit.identity),
+                        key=lambda match: (
+                            match.reference.exon_number or 0,
+                            -match.hit.alignment_length,
+                            -match.hit.identity,
+                        ),
                     )
                 location = recover_hsp_location(retained)
                 # PGA's negative missing-first-exon branch carries the
@@ -463,12 +539,16 @@ class AnnotationResolver:
                     and len({match.hit.subject_strand for match in exon_matches}) > 1
                     and location.strand == -1
                 ):
-                    location = SimpleLocation(int(location.start), int(location.end) + 1, strand=-1)
+                    location = SimpleLocation(
+                        int(location.start), int(location.end) + 1, strand=-1
+                    )
                 return [
                     ResolvedFeature(evidence.name, "gene", location),
                     ResolvedFeature(evidence.name, "CDS", location, evidence.product),
                 ]
-        missing_first_parts = self._recover_missing_first_exon_parts(evidence, exon_matches, gene_match)
+        missing_first_parts = self._recover_missing_first_exon_parts(
+            evidence, exon_matches, gene_match
+        )
         if missing_first_parts is not None:
             outer = _outer_location(missing_first_parts)
             return [
@@ -480,18 +560,28 @@ class AnnotationResolver:
                     evidence.product,
                 ),
             ]
-        missing_first_residual = self._missing_first_exon_residual(evidence, exon_matches, gene_match)
+        missing_first_residual = self._missing_first_exon_residual(
+            evidence, exon_matches, gene_match
+        )
         if missing_first_residual is not None:
             return [
                 ResolvedFeature(evidence.name, "gene", missing_first_residual),
-                ResolvedFeature(evidence.name, "CDS", missing_first_residual, evidence.product),
+                ResolvedFeature(
+                    evidence.name, "CDS", missing_first_residual, evidence.product
+                ),
             ]
-        outer_hint = recover_nucleotide_location(self.target, gene_match) if gene_match is not None else None
+        outer_hint = (
+            recover_nucleotide_location(self.target, gene_match)
+            if gene_match is not None
+            else None
+        )
         if outer_hint is None and complete_match is not None:
             outer_hint = recover_complete_cds_location(self.target, complete_match)
         if outer_hint is None:
             exon_hsp_locations = [recover_hsp_location(match) for match in exon_matches]
-            if exon_hsp_locations and all(location.strand in {-1, 1} for location in exon_hsp_locations):
+            if exon_hsp_locations and all(
+                location.strand in {-1, 1} for location in exon_hsp_locations
+            ):
                 outer_hint = _outer_location(exon_hsp_locations)
         parts = recover_spliced_cds_parts(
             self.target,
@@ -506,12 +596,30 @@ class AnnotationResolver:
             len(parts) == 3
             and complete_match is not None
             and self._all_junctions_contiguous(parts)
-            and (complete_location := recover_complete_cds_location(self.target, complete_match)) is not None
+            and (
+                complete_location := recover_complete_cds_location(
+                    self.target, complete_match
+                )
+            )
+            is not None
         ):
-            repeat_eligible = is_complete_cds_sequence(complete_location.extract(self.target.sequence))
+            repeat_eligible = is_complete_cds_sequence(
+                complete_location.extract(self.target.sequence)
+            )
             return [
-                ResolvedFeature(evidence.name, "gene", complete_location, repeat_eligible=repeat_eligible),
-                ResolvedFeature(evidence.name, "CDS", complete_location, evidence.product, repeat_eligible),
+                ResolvedFeature(
+                    evidence.name,
+                    "gene",
+                    complete_location,
+                    repeat_eligible=repeat_eligible,
+                ),
+                ResolvedFeature(
+                    evidence.name,
+                    "CDS",
+                    complete_location,
+                    evidence.product,
+                    repeat_eligible,
+                ),
             ]
         if _outer_span(parts) >= 4_000:
             direction = "positive" if outer.strand == 1 else "negative"
@@ -538,7 +646,14 @@ class AnnotationResolver:
             fallback = recover_complete_cds_location(self.target, complete_match)
             if fallback is None:
                 return []
-            reference_length = len(complete_match.reference.nucleotide_sequence or complete_match.reference.sequence) if complete_match else 0
+            reference_length = (
+                len(
+                    complete_match.reference.nucleotide_sequence
+                    or complete_match.reference.sequence
+                )
+                if complete_match
+                else 0
+            )
             if not self._accept_with_coverage_warning(
                 fallback,
                 reference_length,
@@ -547,10 +662,16 @@ class AnnotationResolver:
                 allow_redundant=True,
             ):
                 return []
-            repeat_eligible = is_complete_cds_sequence(fallback.extract(self.target.sequence))
+            repeat_eligible = is_complete_cds_sequence(
+                fallback.extract(self.target.sequence)
+            )
             return [
-                ResolvedFeature(evidence.name, "gene", fallback, repeat_eligible=repeat_eligible),
-                ResolvedFeature(evidence.name, "CDS", fallback, evidence.product, repeat_eligible),
+                ResolvedFeature(
+                    evidence.name, "gene", fallback, repeat_eligible=repeat_eligible
+                ),
+                ResolvedFeature(
+                    evidence.name, "CDS", fallback, evidence.product, repeat_eligible
+                ),
             ]
         lost_index = _lost_intron_index(parts)
         if len(parts) == 3 and lost_index is None:
@@ -558,7 +679,9 @@ class AnnotationResolver:
                 first, second = parts[index], parts[index + 1]
                 if (
                     first.strand == second.strand == -1
-                    and not _translated_intron_has_stop(str(self.target.sequence).upper(), first, second)
+                    and not _translated_intron_has_stop(
+                        str(self.target.sequence).upper(), first, second
+                    )
                 ):
                     lost_index = index
                     break
@@ -574,11 +697,22 @@ class AnnotationResolver:
             )
             return [
                 ResolvedFeature(evidence.name, "gene", outer),
-                ResolvedFeature(evidence.name, "CDS", CompoundLocation(retained, operator="join"), evidence.product),
+                ResolvedFeature(
+                    evidence.name,
+                    "CDS",
+                    CompoundLocation(retained, operator="join"),
+                    evidence.product,
+                ),
             ]
         lost_intron = _lost_single_intron(parts)
-        cds_location: object = outer if lost_intron else CompoundLocation(parts, operator="join")
-        reference_length = _location_length(source.location) if source is not None and source.location is not None else 0
+        cds_location: object = (
+            outer if lost_intron else CompoundLocation(parts, operator="join")
+        )
+        reference_length = (
+            _location_length(source.location)
+            if source is not None and source.location is not None
+            else 0
+        )
         direction = "positive" if outer.strand == 1 else "negative"
         intron_word = "one-intron" if len(parts) == 2 else "two-intron"
         if not self._accept_with_coverage_warning(
@@ -590,14 +724,24 @@ class AnnotationResolver:
         ):
             return []
         if complete_match is not None:
-            self._noncanonical_start_warning(evidence.name, cds_location, f"{intron_word} PCG")
-        repeat_eligible = is_complete_cds_sequence(cds_location.extract(self.target.sequence))
+            self._noncanonical_start_warning(
+                evidence.name, cds_location, f"{intron_word} PCG"
+            )
+        repeat_eligible = is_complete_cds_sequence(
+            cds_location.extract(self.target.sequence)
+        )
         if lost_intron and self.warnings is not None:
             direction = "positive" if outer.strand == 1 else "negative"
-            self.warnings.append(f"Warning: {evidence.name} ({direction} one-intron PCG) lost intron!")
+            self.warnings.append(
+                f"Warning: {evidence.name} ({direction} one-intron PCG) lost intron!"
+            )
         return [
-            ResolvedFeature(evidence.name, "gene", outer, repeat_eligible=repeat_eligible),
-            ResolvedFeature(evidence.name, "CDS", cds_location, evidence.product, repeat_eligible),
+            ResolvedFeature(
+                evidence.name, "gene", outer, repeat_eligible=repeat_eligible
+            ),
+            ResolvedFeature(
+                evidence.name, "CDS", cds_location, evidence.product, repeat_eligible
+            ),
         ]
 
     @staticmethod
@@ -608,8 +752,12 @@ class AnnotationResolver:
         if len({part.strand for part in parts}) != 1:
             return False
         if parts[0].strand == 1:
-            return all(int(second.start) <= int(first.end) for first, second in pairwise(parts))
-        return all(int(first.start) <= int(second.end) for first, second in pairwise(parts))
+            return all(
+                int(second.start) <= int(first.end) for first, second in pairwise(parts)
+            )
+        return all(
+            int(first.start) <= int(second.end) for first, second in pairwise(parts)
+        )
 
     def _recover_missing_first_exon_parts(
         self,
@@ -635,7 +783,9 @@ class AnnotationResolver:
             or evidence.protein_matches
         ):
             return None
-        first_length = int(source.location.parts[0].end) - int(source.location.parts[0].start)
+        first_length = int(source.location.parts[0].end) - int(
+            source.location.parts[0].start
+        )
         if not 0 < first_length < _MINIMUM_CDS_LENGTH:
             return None
         gene_location = recover_hsp_location(gene_match)
@@ -690,7 +840,9 @@ class AnnotationResolver:
             or {match.reference.exon_number for match in exon_matches} != {2}
         ):
             return None
-        first_length = int(source.location.parts[0].end) - int(source.location.parts[0].start)
+        first_length = int(source.location.parts[0].end) - int(
+            source.location.parts[0].start
+        )
         if first_length >= 60:
             return None
         complete = next(
@@ -709,9 +861,13 @@ class AnnotationResolver:
         observed_location = recover_hsp_location(observed)
         if gene_location.strand != 1 or observed_location.strand != 1:
             return None
-        first_reference = str(complete.reference.nucleotide_sequence[:first_length]).upper()
+        first_reference = str(
+            complete.reference.nucleotide_sequence[:first_length]
+        ).upper()
         sequence = str(self.target.sequence).upper()
-        anchor_window = sequence[max(0, int(gene_location.start) - 9_000) : int(gene_location.start) + 60]
+        anchor_window = sequence[
+            max(0, int(gene_location.start) - 9_000) : int(gene_location.start) + 60
+        ]
         if first_reference in anchor_window:
             return None
         phase = first_length % 3
@@ -733,9 +889,15 @@ class AnnotationResolver:
     ) -> SimpleLocation | None:
         """Recover PGA's middle-exon remnant for a rejected three-exon CDS."""
         source = exon_matches[0].reference.source_feature
-        if source is None or not isinstance(source.location, CompoundLocation) or len(source.location.parts) != 3:
+        if (
+            source is None
+            or not isinstance(source.location, CompoundLocation)
+            or len(source.location.parts) != 3
+        ):
             return None
-        middle = next((match for match in exon_matches if match.reference.exon_number == 2), None)
+        middle = next(
+            (match for match in exon_matches if match.reference.exon_number == 2), None
+        )
         if middle is None:
             return None
         location = recover_hsp_location(middle)
@@ -766,12 +928,17 @@ class AnnotationResolver:
             ),
         )
 
-    def _resolve_trans_spliced_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+    def _resolve_trans_spliced_cds(
+        self, evidence: LocusEvidence
+    ) -> list[ResolvedFeature]:
         shared_match = self._shared_exon_match(evidence)
         if shared_match is None:
             return []
         shared_exon = recover_hsp_location(shared_match)
-        shared_reference_length = len(shared_match.reference.nucleotide_sequence or shared_match.reference.sequence)
+        shared_reference_length = len(
+            shared_match.reference.nucleotide_sequence
+            or shared_match.reference.sequence
+        )
         direction = "positive" if shared_exon.strand == 1 else "negative"
         if not self._accept_with_coverage_warning(
             shared_exon,
@@ -836,7 +1003,9 @@ class AnnotationResolver:
             )
         return resolved
 
-    def _resolve_unlinked_trans_spliced_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
+    def _resolve_unlinked_trans_spliced_cds(
+        self, evidence: LocusEvidence
+    ) -> list[ResolvedFeature]:
         """Emit the legacy ``link=N`` representation of trans-spliced evidence.
 
         PGA writes the short shared CDS HSP as an independent feature and each
@@ -852,7 +1021,9 @@ class AnnotationResolver:
             shared_exon = recover_hsp_location(shared_match)
             resolved.extend(
                 (
-                    ResolvedFeature(evidence.name, "gene", shared_exon, repeat_eligible=False),
+                    ResolvedFeature(
+                        evidence.name, "gene", shared_exon, repeat_eligible=False
+                    ),
                     ResolvedFeature(
                         evidence.name,
                         "CDS",
@@ -929,7 +1100,9 @@ class AnnotationResolver:
             ]
         else:
             return None
-        return mapped if all(isinstance(part, SimpleLocation) for part in mapped) else None
+        return (
+            mapped if all(isinstance(part, SimpleLocation) for part in mapped) else None
+        )
 
     def _resolve_spliced_rna(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
         resolved: list[ResolvedFeature] = []
@@ -939,18 +1112,18 @@ class AnnotationResolver:
             parts = [_full_nucleotide_query_location(match) for match in group]
             outer = _outer_location(parts)
             gene_match = next(iter(evidence.gene_matches), None)
-            gene_location = recover_hsp_location(gene_match) if gene_match is not None else None
+            gene_location = (
+                recover_hsp_location(gene_match) if gene_match is not None else None
+            )
             inconsistent_parts = (
                 gene_location is not None
                 and gene_location.strand in {-1, 1}
                 and any(part.strand != gene_location.strand for part in parts)
             )
-            exon_outside_gene = (
-                gene_location is not None
-                and any(
-                    int(part.start) < int(gene_location.start) or int(part.end) > int(gene_location.end)
-                    for part in parts
-                )
+            exon_outside_gene = gene_location is not None and any(
+                int(part.start) < int(gene_location.start)
+                or int(part.end) > int(gene_location.end)
+                for part in parts
             )
             partial_gene_boundary_witness = (
                 gene_match is not None
@@ -961,7 +1134,9 @@ class AnnotationResolver:
                 # Same-strand exon HSPs separated by several kilobases are
                 # unrelated evidence in PGA's intron-containing tRNA path.
                 continue
-            if inconsistent_parts or (exon_outside_gene and partial_gene_boundary_witness):
+            if inconsistent_parts or (
+                exon_outside_gene and partial_gene_boundary_witness
+            ):
                 fallback = self._spliced_rna_boundary_fallback(gene_location)
                 if fallback is not None:
                     fallback_outer, fallback_parts = fallback
@@ -992,7 +1167,12 @@ class AnnotationResolver:
             resolved.extend(
                 (
                     ResolvedFeature(evidence.name, "gene", outer),
-                    ResolvedFeature(evidence.name, evidence.rna_kind or "tRNA", location, evidence.product),
+                    ResolvedFeature(
+                        evidence.name,
+                        evidence.rna_kind or "tRNA",
+                        location,
+                        evidence.product,
+                    ),
                 )
             )
         return resolved
@@ -1025,7 +1205,10 @@ class AnnotationResolver:
             return []
         anchors = evidence.gene_matches or evidence.rna_matches
         reference_match = max(evidence.rna_matches or anchors, key=_reference_order)
-        reference = reference_match.reference.nucleotide_sequence or reference_match.reference.sequence
+        reference = (
+            reference_match.reference.nucleotide_sequence
+            or reference_match.reference.sequence
+        )
         resolved: list[ResolvedFeature] = []
         for anchor in anchors:
             location = (
@@ -1073,7 +1256,9 @@ class AnnotationResolver:
             )
         return resolved
 
-    def _expand_repeat_copies(self, features: list[ResolvedFeature]) -> list[ResolvedFeature]:
+    def _expand_repeat_copies(
+        self, features: list[ResolvedFeature]
+    ) -> list[ResolvedFeature]:
         """Reproduce PGA's forward/reverse-complement exact-copy scan."""
         sequence = str(self.target.sequence).upper()
         reverse_complement = str(Seq(sequence).reverse_complement())
@@ -1101,10 +1286,16 @@ class AnnotationResolver:
                     cursor = position + 1
                     if not reverse and position == outer_start:
                         continue
-                    candidate_start = position if not reverse else sequence_length - position - length
-                    candidate_end = position + length if not reverse else sequence_length - position
+                    candidate_start = (
+                        position if not reverse else sequence_length - position - length
+                    )
+                    candidate_end = (
+                        position + length if not reverse else sequence_length - position
+                    )
                     candidate_strand = -location.strand if reverse else location.strand
-                    if not (candidate_end <= outer_start or candidate_start >= outer_end):
+                    if not (
+                        candidate_end <= outer_start or candidate_start >= outer_end
+                    ):
                         continue
                     mapped = self._copy_location(
                         location,
@@ -1136,7 +1327,9 @@ class AnnotationResolver:
         outer_end: int,
     ) -> object:
         if not isinstance(location, CompoundLocation):
-            return SimpleLocation(candidate_start, candidate_end, strand=candidate_strand)
+            return SimpleLocation(
+                candidate_start, candidate_end, strand=candidate_strand
+            )
         flip = candidate_strand != location.strand
         parts: list[SimpleLocation] = []
         for part in location.parts:
@@ -1170,5 +1363,6 @@ def resolve_annotations(
     inverted_repeat: InvertedRepeat | None = None,
 ) -> list[ResolvedFeature]:
     """Resolve all selected evidence before GenBank assembly begins."""
-    return AnnotationResolver(target, config, warnings, inverted_repeat).resolve(matches)
-
+    return AnnotationResolver(target, config, warnings, inverted_repeat).resolve(
+        matches
+    )

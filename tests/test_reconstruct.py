@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 from Bio import SeqIO
 from Bio.Seq import Seq
@@ -19,7 +19,20 @@ def _hit(query: str, start: int, end: int, strand: int = 1) -> BlastHit:
         subject_start, subject_end = end, start
     else:
         subject_start, subject_end = start, end
-    return BlastHit(query, "target", 99, end - start, 0, 0, 1, end - start, subject_start, subject_end, 0.0, 100.0)
+    return BlastHit(
+        query,
+        "target",
+        99,
+        end - start,
+        0,
+        0,
+        1,
+        end - start,
+        subject_start,
+        subject_end,
+        0.0,
+        100.0,
+    )
 
 
 def _reference(
@@ -45,8 +58,12 @@ def _reference(
 def test_reconstructs_simple_cds_and_round_trips_genbank(tmp_path: Path) -> None:
     coding = "ATG" + "AAA" * 15 + "TAA"
     sequence = "A" * 79 + str(Seq(coding).reverse_complement()) + "A" * 70
-    target = TargetSequence(tmp_path / "target.fasta", SeqRecord(Seq(sequence), id="target"))
-    gene = _reference("atpA", "nucleotide_gene", "A" * 50, SimpleLocation(0, 50, strand=-1))
+    target = TargetSequence(
+        tmp_path / "target.fasta", SeqRecord(Seq(sequence), id="target")
+    )
+    gene = _reference(
+        "atpA", "nucleotide_gene", "A" * 50, SimpleLocation(0, 50, strand=-1)
+    )
     cds = _reference("atpA", "protein_cds", "M" * 16, SimpleLocation(0, 48, strand=-1))
     config = AnnotationConfig(
         Path("reference"),
@@ -70,18 +87,27 @@ def test_reconstructs_simple_cds_and_round_trips_genbank(tmp_path: Path) -> None
 
     assert record.annotations["topology"] == "circular"
     assert record.features[0].location.strand == 1
-    assert [(feature.type, feature.qualifiers.get("gene")) for feature in record.features[1:]] == [
+    assert [
+        (feature.type, feature.qualifiers.get("gene"))
+        for feature in record.features[1:]
+    ] == [
         ("gene", ["atpA"]),
         ("CDS", ["atpA"]),
     ]
-    assert record.features[-1].qualifiers["product"] == ["ATP synthase CF1 alpha subunit"]
+    assert record.features[-1].qualifiers["product"] == [
+        "ATP synthase CF1 alpha subunit"
+    ]
     assert int(record.features[-1].location.start) == 79
     assert int(record.features[-1].location.end) == 130
     assert record.features[-1].location.strand == -1
 
 
-def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features(tmp_path: Path) -> None:
-    input_record = SeqRecord(Seq("A" * 90), id="MN123456.1", name="MN123456", description="A plastome record")
+def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features(
+    tmp_path: Path,
+) -> None:
+    input_record = SeqRecord(
+        Seq("A" * 90), id="MN123456.1", name="MN123456", description="A plastome record"
+    )
     input_record.annotations.update(
         {
             "accession": "MN123456",
@@ -93,9 +119,14 @@ def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features
     target = TargetSequence(
         tmp_path / "target.gb",
         input_record,
-        source_qualifiers={"organism": ["Rosa example"], "country": ["China: Shandong"]},
+        source_qualifiers={
+            "organism": ["Rosa example"],
+            "country": ["China: Shandong"],
+        },
     )
-    config = AnnotationConfig(Path("reference"), Path("target"), tmp_path / "out", Path("blast"))
+    config = AnnotationConfig(
+        Path("reference"), Path("target"), tmp_path / "out", Path("blast")
+    )
 
     result = reconstruct_record(target, [], config)
     output = tmp_path / "out" / "target.gb"
@@ -112,13 +143,19 @@ def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features
 
 
 def test_reconstructs_compound_protein_exons() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target")
+    )
     parent_location = CompoundLocation(
         [SimpleLocation(200, 220, strand=-1), SimpleLocation(150, 180, strand=-1)],
         operator="join",
     )
-    first = _reference("clpP", "protein_exon", "M" * 6, parent_location.parts[0], exon_number=1)
-    second = _reference("clpP", "protein_exon", "M" * 10, parent_location.parts[1], exon_number=2)
+    first = _reference(
+        "clpP", "protein_exon", "M" * 6, parent_location.parts[0], exon_number=1
+    )
+    second = _reference(
+        "clpP", "protein_exon", "M" * 10, parent_location.parts[1], exon_number=2
+    )
     first = ReferenceFeature(
         name=first.name,
         kind=first.kind,
@@ -139,7 +176,9 @@ def test_reconstructs_compound_protein_exons() -> None:
         exon_number=second.exon_number,
         source_feature=SeqFeature(location=parent_location, type="CDS"),
     )
-    config = AnnotationConfig(Path("reference"), Path("target"), Path("gb"), Path("blast"))
+    config = AnnotationConfig(
+        Path("reference"), Path("target"), Path("gb"), Path("blast")
+    )
 
     result = reconstruct_record(
         target,
@@ -156,19 +195,34 @@ def test_reconstructs_compound_protein_exons() -> None:
 
 
 def test_recovers_missing_negative_first_exon_with_full_half_open_length() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 200), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 200), id="target")
+    )
     outer = SimpleLocation(40, 100, strand=-1)
-    reference = type("MissingExon", (), {"exon_number": 1, "sequence": Seq("N" * 9), "nucleotide_sequence": Seq("N" * 9)})()
+    reference = type(
+        "MissingExon",
+        (),
+        {
+            "exon_number": 1,
+            "sequence": Seq("N" * 9),
+            "nucleotide_sequence": Seq("N" * 9),
+        },
+    )()
 
-    location = recover_exon_location(target, None, reference=reference, outer_location=outer)
+    location = recover_exon_location(
+        target, None, reference=reference, outer_location=outer
+    )
 
     assert location == SimpleLocation(91, 100, strand=-1)
 
 
 def test_recovers_missing_short_compound_exon_from_outer_gene_boundary() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target")
+    )
     parent = CompoundLocation(
-        [SimpleLocation(20, 27, strand=1), SimpleLocation(100, 130, strand=1)], operator="join"
+        [SimpleLocation(20, 27, strand=1), SimpleLocation(100, 130, strand=1)],
+        operator="join",
     )
     source = SeqFeature(parent, type="CDS")
     gene = ReferenceFeature(
@@ -190,24 +244,33 @@ def test_recovers_missing_short_compound_exon_from_outer_gene_boundary() -> None
         exon_number=2,
         source_feature=source,
     )
-    config = AnnotationConfig(Path("reference"), Path("target"), Path("gb"), Path("blast"))
+    config = AnnotationConfig(
+        Path("reference"), Path("target"), Path("gb"), Path("blast")
+    )
 
     result = reconstruct_record(
         target,
-        [MatchedFeature(gene, _hit(gene.query_id, 21, 130)), MatchedFeature(second, _hit(second.query_id, 101, 130))],
+        [
+            MatchedFeature(gene, _hit(gene.query_id, 21, 130)),
+            MatchedFeature(second, _hit(second.query_id, 101, 130)),
+        ],
         config,
     )
 
     cds = next(feature for feature in result.record.features if feature.type == "CDS")
     assert cds.location == CompoundLocation(
-        [SimpleLocation(20, 27, strand=1), SimpleLocation(100, 130, strand=1)], operator="join"
+        [SimpleLocation(20, 27, strand=1), SimpleLocation(100, 130, strand=1)],
+        operator="join",
     )
 
 
 def test_collapses_lost_one_intron_cds_and_records_warning() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target")
+    )
     parent = CompoundLocation(
-        [SimpleLocation(50, 80, strand=-1), SimpleLocation(20, 50, strand=-1)], operator="join"
+        [SimpleLocation(50, 80, strand=-1), SimpleLocation(20, 50, strand=-1)],
+        operator="join",
     )
     source = SeqFeature(parent, type="CDS")
     first = ReferenceFeature(
@@ -232,12 +295,17 @@ def test_collapses_lost_one_intron_cds_and_records_warning() -> None:
         exon_number=2,
         source_feature=source,
     )
-    config = AnnotationConfig(Path("reference"), Path("target"), Path("gb"), Path("blast"))
+    config = AnnotationConfig(
+        Path("reference"), Path("target"), Path("gb"), Path("blast")
+    )
     warnings: list[str] = []
 
     result = reconstruct_record(
         target,
-        [MatchedFeature(first, _hit(first.query_id, 51, 80, -1)), MatchedFeature(second, _hit(second.query_id, 21, 50, -1))],
+        [
+            MatchedFeature(first, _hit(first.query_id, 51, 80, -1)),
+            MatchedFeature(second, _hit(second.query_id, 21, 50, -1)),
+        ],
         config,
         warnings=warnings,
     )
@@ -249,7 +317,13 @@ def test_collapses_lost_one_intron_cds_and_records_warning() -> None:
 
 def test_reconstructs_repeat_regions_and_mirrors_features() -> None:
     first_repeat = "ACGTTGCATGCATCGATCGAA"
-    sequence = "A" * 9 + first_repeat + "A" * 69 + str(Seq(first_repeat).reverse_complement()) + "A" * 80
+    sequence = (
+        "A" * 9
+        + first_repeat
+        + "A" * 69
+        + str(Seq(first_repeat).reverse_complement())
+        + "A" * 80
+    )
     target = TargetSequence(Path("target.fasta"), SeqRecord(Seq(sequence), id="target"))
     reference = _reference(
         "rrn5",
@@ -258,7 +332,9 @@ def test_reconstructs_repeat_regions_and_mirrors_features() -> None:
         SimpleLocation(0, 10, strand=1),
         kind="rRNA",
     )
-    config = AnnotationConfig(Path("reference"), Path("target"), Path("gb"), Path("blast"))
+    config = AnnotationConfig(
+        Path("reference"), Path("target"), Path("gb"), Path("blast")
+    )
 
     result = reconstruct_record(
         target,
@@ -267,7 +343,9 @@ def test_reconstructs_repeat_regions_and_mirrors_features() -> None:
         inverted_repeat=InvertedRepeat(10, 30, 100, 120),
     )
 
-    repeats = [feature for feature in result.record.features if feature.type == "repeat_region"]
+    repeats = [
+        feature for feature in result.record.features if feature.type == "repeat_region"
+    ]
     genes = [feature for feature in result.record.features if feature.type == "gene"]
     rnas = [feature for feature in result.record.features if feature.type == "rRNA"]
     assert len(repeats) == 2
@@ -279,7 +357,9 @@ def test_reconstructs_repeat_regions_and_mirrors_features() -> None:
 
 
 def test_reconstructs_compound_trna_from_exon_queries() -> None:
-    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target"))
+    target = TargetSequence(
+        Path("target.fasta"), SeqRecord(Seq("A" * 300), id="target")
+    )
     parent = CompoundLocation(
         [SimpleLocation(20, 58, strand=1), SimpleLocation(180, 215, strand=1)],
         operator="join",
@@ -305,7 +385,9 @@ def test_reconstructs_compound_trna_from_exon_queries() -> None:
         exon_number=2,
         source_feature=source,
     )
-    config = AnnotationConfig(Path("reference"), Path("target"), Path("gb"), Path("blast"))
+    config = AnnotationConfig(
+        Path("reference"), Path("target"), Path("gb"), Path("blast")
+    )
 
     result = reconstruct_record(
         target,
@@ -323,6 +405,3 @@ def test_reconstructs_compound_trna_from_exon_queries() -> None:
         [SimpleLocation(20, 59, strand=1), SimpleLocation(180, 216, strand=1)],
         operator="join",
     )
-
-
-

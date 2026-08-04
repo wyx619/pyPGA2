@@ -125,7 +125,11 @@ def _annotation_options() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
             metavar="DIR",
             help="BLAST+ directory; otherwise discover executables from PATH.",
         ),
-        click.option("--preflight", is_flag=True, help="Validate inputs and show planned query groups without running BLAST."),
+        click.option(
+            "--preflight",
+            is_flag=True,
+            help="Validate inputs and show planned query groups without running BLAST.",
+        ),
     )
 
     def decorate(command: Callable[..., Any]) -> Callable[..., Any]:
@@ -152,7 +156,9 @@ def _configuration(options: dict[str, Any]) -> AnnotationConfig:
         raise click.UsageError(f"Missing required option(s): {', '.join(missing)}")
     alias = str(reference_dir).casefold()
     if alias in REFERENCE_ALIASES:
-        reference_dir = Path(__file__).resolve().parent / "reference" / REFERENCE_ALIASES[alias]
+        reference_dir = (
+            Path(__file__).resolve().parent / "reference" / REFERENCE_ALIASES[alias]
+        )
     return AnnotationConfig(
         reference_dir=reference_dir,
         target_dir=target_dir,
@@ -165,7 +171,6 @@ def _configuration(options: dict[str, Any]) -> AnnotationConfig:
         qcoverage=CoverageRange.parse(options["qcoverage"]),
         topology=options["topology"].lower(),
         warning_prefix=options["warning_prefix"],
-        overwrite=True,
     )
 
 
@@ -187,7 +192,13 @@ def _show_preflight(report: Any) -> None:
 
 
 def _show_results(config: AnnotationConfig, count: int) -> None:
-    message = Text.assemble(("Annotated target records: ", "bold"), str(count), "\n", ("Output directory: ", "bold"), str(config.output_dir))
+    message = Text.assemble(
+        ("Annotated target records: ", "bold"),
+        str(count),
+        "\n",
+        ("Output directory: ", "bold"),
+        str(config.output_dir),
+    )
     _console().print(Panel(message, title="PGA2 Complete", border_style="green"))
 
 
@@ -197,7 +208,11 @@ def _run_annotation(options: dict[str, Any]) -> None:
         if options["preflight"]:
             _show_preflight(preflight(config))
             return
-        if config.output_dir.exists() and config.output_dir.is_dir() and not config.output_dir.is_symlink():
+        if (
+            config.output_dir.exists()
+            and config.output_dir.is_dir()
+            and not config.output_dir.is_symlink()
+        ):
             _console().print(
                 f"[bold yellow]Warning:[/] existing output directory will be replaced: {config.output_dir}"
             )
@@ -210,7 +225,9 @@ def _run_annotation(options: dict[str, Any]) -> None:
 
 def _option_text(option: str) -> Text:
     """Style an option's flags separately from its value placeholder."""
-    match = re.fullmatch(r"(?P<flags>.*?)(?P<argument> (?:\[[^]]+]|[A-Z][A-Z,|]*))?", option)
+    match = re.fullmatch(
+        r"(?P<flags>.*?)(?P<argument> (?:\[[^]]+]|[A-Z][A-Z,|]*))?", option
+    )
     if match is None:  # Defensive: Click currently always produces this shape.
         return Text(option, style="bold cyan")
     text = Text(match.group("flags"), style="bold cyan")
@@ -222,7 +239,9 @@ def _option_text(option: str) -> Text:
 class RichCommand(click.Command):
     """Render a compact, terminal-safe Rich help screen."""
 
-    def format_help(self, context: click.Context, formatter: click.HelpFormatter) -> None:
+    def format_help(
+        self, context: click.Context, formatter: click.HelpFormatter
+    ) -> None:
         buffer = StringIO()
         console = Console(
             file=buffer,
@@ -280,7 +299,9 @@ class RichCommand(click.Command):
         formatter.write(buffer.getvalue())
 
 
-@click.command(cls=RichCommand, context_settings={"help_option_names": ["-h", "--help"]})
+@click.command(
+    cls=RichCommand, context_settings={"help_option_names": ["-h", "--help"]}
+)
 @click.version_option(VERSION, "-v", "--version", prog_name="pga2")
 @_annotation_options()
 def cli(**options: Any) -> None:

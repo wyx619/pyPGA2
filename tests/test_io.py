@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 import pytest
 from Bio import SeqIO
@@ -9,10 +9,14 @@ from Bio.SeqRecord import SeqRecord
 from pga_io import InputError, discover_target_files, normalize_identifier, read_targets
 
 
-def test_read_targets_uses_the_last_record_of_a_multirecord_fasta(tmp_path: Path) -> None:
+def test_read_targets_uses_the_last_record_of_a_multirecord_fasta(
+    tmp_path: Path,
+) -> None:
     target_dir = tmp_path / "targets"
     target_dir.mkdir()
-    (target_dir / "sample.fasta").write_text(">first id\nACTG\n>second/id\nGGTT\n", encoding="ascii")
+    (target_dir / "sample.fasta").write_text(
+        ">first id\nACTG\n>second/id\nGGTT\n", encoding="ascii"
+    )
 
     targets = read_targets(target_dir)
 
@@ -44,10 +48,14 @@ def test_identifier_normalization_uses_fallback() -> None:
     assert normalize_identifier("A sample/name") == "A_sample_name"
 
 
-def test_read_targets_accepts_genbank_and_retains_metadata_without_old_features(tmp_path: Path) -> None:
+def test_read_targets_accepts_genbank_and_retains_metadata_without_old_features(
+    tmp_path: Path,
+) -> None:
     target_dir = tmp_path / "targets"
     target_dir.mkdir()
-    record = SeqRecord(Seq("ACTG"), id="MN123456.1", name="MN123456", description="A plastome record")
+    record = SeqRecord(
+        Seq("ACTG"), id="MN123456.1", name="MN123456", description="A plastome record"
+    )
     record.annotations.update(
         {
             "molecule_type": "DNA",
@@ -63,9 +71,16 @@ def test_read_targets_accepts_genbank_and_retains_metadata_without_old_features(
             SeqFeature(
                 SimpleLocation(0, 4, strand=1),
                 type="source",
-                qualifiers={"organism": ["Rosa example"], "country": ["China: Shandong"]},
+                qualifiers={
+                    "organism": ["Rosa example"],
+                    "country": ["China: Shandong"],
+                },
             ),
-            SeqFeature(SimpleLocation(0, 3, strand=1), type="gene", qualifiers={"gene": ["old_gene"]}),
+            SeqFeature(
+                SimpleLocation(0, 3, strand=1),
+                type="gene",
+                qualifiers={"gene": ["old_gene"]},
+            ),
         ]
     )
     SeqIO.write(record, target_dir / "target.gb", "genbank")
@@ -82,12 +97,16 @@ def test_read_targets_accepts_genbank_and_retains_metadata_without_old_features(
     assert not target.record.features
 
 
-def test_read_targets_uses_each_record_in_a_multirecord_genbank_file(tmp_path: Path) -> None:
+def test_read_targets_uses_each_record_in_a_multirecord_genbank_file(
+    tmp_path: Path,
+) -> None:
     target_dir = tmp_path / "targets"
     target_dir.mkdir()
     records = []
     for identifier in ("first", "second"):
-        record = SeqRecord(Seq("ACTG"), id=identifier, name=identifier, description=identifier)
+        record = SeqRecord(
+            Seq("ACTG"), id=identifier, name=identifier, description=identifier
+        )
         record.annotations["molecule_type"] = "DNA"
         records.append(record)
     SeqIO.write(records, target_dir / "targets.gb", "genbank")
@@ -95,6 +114,3 @@ def test_read_targets_uses_each_record_in_a_multirecord_genbank_file(tmp_path: P
     targets = read_targets(target_dir)
 
     assert [target.name for target in targets] == ["first", "second"]
-
-
-

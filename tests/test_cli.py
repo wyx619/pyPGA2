@@ -36,7 +36,9 @@ def test_missing_target_is_reported_when_reference_is_supplied(capsys) -> None:
     assert "-t / --target" in capsys.readouterr().err
 
 
-def test_preflight_accepts_annotate_subcommand_and_legacy_options(capsys, tmp_path: Path) -> None:
+def test_preflight_accepts_annotate_subcommand_and_legacy_options(
+    capsys, tmp_path: Path
+) -> None:
     result = main(
         [
             "annotate",
