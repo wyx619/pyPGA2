@@ -1,5 +1,7 @@
 # pyPGA2
 
+[中文](README_zh.md)
+
 pyPGA2 is a cross-platform Python implementation of PGA v2 for reference-based plastid genome annotation. It uses BLAST+ for similarity searches and implements input parsing, hit filtering, inverted-repeat detection, feature reconstruction, GenBank writing, and Perl/Python semantic comparison in Python.
 
 The installed command is `pga2`.
