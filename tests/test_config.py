@@ -28,3 +28,13 @@ def test_config_rejects_invalid_topology() -> None:
             blast_dir=Path("blast"),
             topology="fragmented",
         )
+
+
+def test_config_rejects_non_positive_thread_count() -> None:
+    with pytest.raises(ConfigurationError, match="threads"):
+        AnnotationConfig(
+            reference_dir=Path("reference"),
+            target_dir=Path("target"),
+            output_dir=Path("gb"),
+            threads=0,
+        )

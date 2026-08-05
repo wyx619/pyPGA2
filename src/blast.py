@@ -10,6 +10,13 @@ from pathlib import Path
 
 from models import BlastHit, ReferenceFeature
 
+QUERY_GROUP_ORDER = (
+    "nucleotide_rna",
+    "nucleotide_gene",
+    "protein_cds",
+    "protein_exon",
+)
+
 
 def _candidate_names(name: str) -> tuple[str, ...]:
     return (f"{name}.exe", name) if os.name == "nt" else (name, f"{name}.exe")
@@ -240,36 +247,54 @@ class BlastRunner:
         log_path: Path | None = None,
     ) -> list[BlastHit]:
         """Build one target DB and execute all query groups for one target."""
+        database_prefix = self.build_target_database(target_fasta, work_dir)
+        all_hits: list[BlastHit] = []
+        for group_name in QUERY_GROUP_ORDER:
+            all_hits.extend(
+                self.search_query_group(
+                    group_name=group_name,
+                    features=query_groups.get(group_name, []),
+                    database_prefix=database_prefix,
+                    work_dir=work_dir,
+                    log_path=log_path,
+                )
+            )
+        return all_hits
+
+    def build_target_database(self, target_fasta: Path, work_dir: Path) -> Path:
+        """Build the nucleotide database shared by a target's four query groups."""
         work_dir.mkdir(parents=True, exist_ok=True)
         database_prefix = work_dir / "target"
         self.make_database(
             target_fasta, database_prefix, log_path=work_dir / "makeblastdb.log"
         )
-        all_hits: list[BlastHit] = []
-        for group_name in (
-            "nucleotide_rna",
-            "nucleotide_gene",
-            "protein_cds",
-            "protein_exon",
-        ):
-            features = query_groups.get(group_name, [])
-            if not features:
-                continue
-            query_path = work_dir / f"{group_name}.fasta"
-            query_path.write_text(
-                "".join(
-                    f">{feature.query_id}\n{feature.sequence}\n" for feature in features
-                ),
-                encoding="ascii",
-            )
-            output_path = work_dir / f"{group_name}.blast.tsv"
-            run = self.search(
-                query_path=query_path,
-                database_prefix=database_prefix,
-                output_path=output_path,
-                protein=group_name.startswith("protein"),
-                log_path=log_path,
-            )
-            del run
-            all_hits.extend(parse_outfmt6(output_path))
-        return all_hits
+        return database_prefix
+
+    def search_query_group(
+        self,
+        *,
+        group_name: str,
+        features: list[ReferenceFeature],
+        database_prefix: Path,
+        work_dir: Path,
+        log_path: Path | None = None,
+    ) -> list[BlastHit]:
+        """Search one independently runnable reference query group."""
+        if not features:
+            return []
+        query_path = work_dir / f"{group_name}.fasta"
+        query_path.write_text(
+            "".join(
+                f">{feature.query_id}\n{feature.sequence}\n" for feature in features
+            ),
+            encoding="ascii",
+        )
+        output_path = work_dir / f"{group_name}.blast.tsv"
+        self.search(
+            query_path=query_path,
+            database_prefix=database_prefix,
+            output_path=output_path,
+            protein=group_name.startswith("protein"),
+            log_path=log_path,
+        )
+        return parse_outfmt6(output_path)

@@ -1,3 +1,5 @@
+import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -63,38 +65,69 @@ class _FakeBlastRunner:
     def __init__(self, paths) -> None:
         self.paths = paths
 
-    def annotate_queries(self, *, target_fasta, query_groups, work_dir, log_path):
-        del target_fasta, work_dir, log_path
-        hits = []
-        for features in query_groups.values():
-            for feature in features:
-                length = len(feature.sequence)
-                subject_end = 100 + len(feature.nucleotide_sequence or feature.sequence)
-                hits.append(
-                    BlastHit(
-                        query_id=feature.query_id,
-                        subject_id="target",
-                        identity=99.0,
-                        alignment_length=length,
-                        mismatches=0,
-                        gap_opens=0,
-                        query_start=1,
-                        query_end=length,
-                        subject_start=101,
-                        subject_end=subject_end,
-                        evalue=0.0,
-                        bitscore=100.0,
-                    )
+    def build_target_database(self, target_fasta, work_dir):
+        del target_fasta
+        return work_dir / "target"
+
+    def search_query_group(self, *, group_name, features, database_prefix, work_dir):
+        del database_prefix, work_dir
+        return _fake_hits({group_name: features})
+
+
+def _fake_hits(query_groups) -> list[BlastHit]:
+    hits = []
+    for features in query_groups.values():
+        for feature in features:
+            length = len(feature.sequence)
+            subject_end = 100 + len(feature.nucleotide_sequence or feature.sequence)
+            hits.append(
+                BlastHit(
+                    query_id=feature.query_id,
+                    subject_id="target",
+                    identity=99.0,
+                    alignment_length=length,
+                    mismatches=0,
+                    gap_opens=0,
+                    query_start=1,
+                    query_end=length,
+                    subject_start=101,
+                    subject_end=subject_end,
+                    evalue=0.0,
+                    bitscore=100.0,
                 )
-        return hits
+            )
+    return hits
+
+
+class _ParallelBlastRunner:
+    def __init__(self, paths) -> None:
+        self.paths = paths
+        self.barrier = threading.Barrier(4)
+        self.thread_ids: set[int] = set()
+        self.target_names: set[str] = set()
+
+    def build_target_database(self, target_fasta, work_dir):
+        del target_fasta
+        return work_dir / "target"
+
+    def search_query_group(self, *, group_name, features, database_prefix, work_dir):
+        del database_prefix
+        self.thread_ids.add(threading.get_ident())
+        self.target_names.add(work_dir.parent.name)
+        self.barrier.wait(timeout=2)
+        return _fake_hits({group_name: features})
 
 
 class _FailingBlastRunner:
     def __init__(self, paths) -> None:
         self.paths = paths
 
-    def annotate_queries(self, *, target_fasta, query_groups, work_dir, log_path):
-        del target_fasta, query_groups, work_dir, log_path
+    def build_target_database(self, target_fasta, work_dir):
+        del target_fasta, work_dir
+        raise RuntimeError("simulated BLAST failure")
+
+    def search_query_group(self, *, group_name, features, database_prefix, work_dir):
+        del group_name, features, database_prefix, work_dir
         raise RuntimeError("simulated BLAST failure")
 
 
@@ -136,6 +169,37 @@ def test_annotate_replaces_existing_output_by_default(
     assert (config.output_dir / "target.gb").is_file()
 
 
+def test_annotate_runs_independent_targets_concurrently_in_input_order(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = replace(_fixture(tmp_path), threads=2)
+    target_source = config.target_dir / "target.fasta"
+    (config.target_dir / "second.fasta").write_text(
+        target_source.read_text(encoding="ascii"), encoding="ascii"
+    )
+    runners: list[_ParallelBlastRunner] = []
+
+    def runner_factory(paths):
+        runner = _ParallelBlastRunner(paths)
+        runners.append(runner)
+        return runner
+
+    monkeypatch.setattr(pipeline, "BlastRunner", runner_factory)
+    monkeypatch.setattr(pipeline, "find_inverted_repeat", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pipeline, "LOGICAL_PROCESSOR_COUNT", 8)
+
+    results = pipeline.annotate(config)
+
+    assert [result.target.name for result in results] == ["second", "target"]
+    assert len(runners) == 1
+    assert len(runners[0].thread_ids) == 4
+    assert runners[0].target_names == {"second", "target"}
+    assert (config.output_dir / "second.gb").is_file()
+    assert (config.output_dir / "target.gb").is_file()
+    warning_text = (config.output_dir / "warning.log").read_text(encoding="utf-8")
+    assert warning_text.index("second\n") < warning_text.index("target\n")
+
+
 def test_annotate_preserves_existing_output_when_staged_run_fails(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -149,6 +213,90 @@ def test_annotate_preserves_existing_output_when_staged_run_fails(
         pipeline.annotate(config)
 
     assert keep.read_text(encoding="ascii") == "keep"
+
+
+def test_parallel_annotation_preserves_existing_output_when_a_worker_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = replace(_fixture(tmp_path), threads=2)
+    target_source = config.target_dir / "target.fasta"
+    (config.target_dir / "second.fasta").write_text(
+        target_source.read_text(encoding="ascii"), encoding="ascii"
+    )
+    config.output_dir.mkdir()
+    keep = config.output_dir / "keep.txt"
+    keep.write_text("keep", encoding="ascii")
+    monkeypatch.setattr(pipeline, "BlastRunner", _FailingBlastRunner)
+
+    with pytest.raises(RuntimeError, match="simulated BLAST failure"):
+        pipeline.annotate(config)
+
+    assert keep.read_text(encoding="ascii") == "keep"
+
+
+@pytest.mark.parametrize(
+    ("logical_processors", "requested", "target_workers", "blast_workers"),
+    [
+        (12, 5, 3, 4),
+        (4, 2, 1, 4),
+        (3, 4, 3, 1),
+    ],
+)
+def test_execution_plan_reserves_four_processors_per_target(
+    tmp_path: Path,
+    monkeypatch,
+    logical_processors: int,
+    requested: int,
+    target_workers: int,
+    blast_workers: int,
+) -> None:
+    monkeypatch.setattr(pipeline, "LOGICAL_PROCESSOR_COUNT", logical_processors)
+
+    plan = pipeline.execution_plan(replace(_fixture(tmp_path), threads=requested))
+
+    assert plan.target_workers == target_workers
+    assert plan.blast_workers_per_target == blast_workers
+
+
+def test_single_target_evidence_uses_at_most_four_blast_workers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    class TrackingRunner:
+        def __init__(self) -> None:
+            self.barrier = threading.Barrier(4)
+            self.thread_ids: set[int] = set()
+
+        def build_target_database(self, target_fasta, work_dir):
+            del target_fasta
+            return work_dir / "target"
+
+        def search_query_group(
+            self, *, group_name, features, database_prefix, work_dir
+        ):
+            del group_name, features, database_prefix, work_dir
+            self.thread_ids.add(threading.get_ident())
+            self.barrier.wait(timeout=2)
+            return []
+
+    config = _fixture(tmp_path)
+    target = pipeline.read_targets(config.target_dir)[0]
+    runner = TrackingRunner()
+    query_groups = {name: [object()] for name in pipeline.QUERY_GROUP_ORDER}
+    monkeypatch.setattr(pipeline, "find_inverted_repeat", lambda *args, **kwargs: None)
+
+    hits, inverted_repeat = pipeline._find_target_evidence(
+        target=target,
+        target_fasta=config.target_dir / "target.fasta",
+        runner=runner,
+        query_groups=query_groups,
+        config=config,
+        workspace=tmp_path / "work",
+        blast_workers=4,
+    )
+
+    assert hits == []
+    assert inverted_repeat is None
+    assert len(runner.thread_ids) == 4
 
 
 def test_annotate_rejects_output_inside_reference_tree(tmp_path: Path) -> None:

@@ -101,6 +101,50 @@ uv run pga2 -r ang -t targets -o results
 
 An existing output directory is announced in the Rich terminal UI, then replaced atomically only after all target records complete successfully. A failed run leaves the old output untouched.
 
+## Parallel Execution
+
+Parallel execution is a pyPGA2 innovation; PGA v2's Perl workflow processes
+these searches serially. pyPGA2 preserves the annotation and output semantics
+while exposing independent BLAST work safely.
+
+At startup, pyPGA2 detects the number of logical processors. With at least four
+processors, every active target receives a fixed allocation of four BLAST slots:
+its four reference query groups and inverted-repeat self-search are scheduled
+through those slots, never exceeding four concurrent BLAST processes for that
+target. Target database construction remains a prerequisite, and annotation
+reconstruction and final writing remain ordered, so output is deterministic. On
+systems with fewer than four logical processors, a target remains serial.
+
+`--threads` (`-j`) is the requested number of complete targets to annotate at
+once, not a BLAST thread count. pyPGA2 automatically clamps the request so that
+each active target keeps its four-process allocation. This is not an error or a
+warning: the terminal prints one INFO line when a request is reduced.
+
+| Logical processors | Requested `--threads` | Effective target concurrency | Per-target BLAST concurrency |
+| ---: | ---: | ---: | ---: |
+| 12 | 3 | 3 | 4 |
+| 10 | 3 | 2 | 4 |
+| 4 | 2 | 1 | 4 |
+| 3 | 3 | 3 | serial |
+
+For example, on a 12-logical-processor machine, use three concurrent targets:
+
+```bash
+uv run pga2 -r ang -t targets -o results --threads 3
+```
+
+### Measured Improvement
+
+On a 12-logical-processor Windows machine, 12 FASTA targets were selected at
+equal intervals from a 79-sample plastome QC set and annotated with the bundled
+angiosperm reference. Pure serial execution took **173.43 s**. The fixed
+four-slot design with `--threads 3` took **61.40 s**, a **2.82x** speedup and a
+**64.6%** reduction in elapsed time.
+
+The two runs produced 12/12 GenBank files with zero semantic differences,
+identical SHA-256 hashes for every GenBank file, and an identical `warning.log`.
+The speedup therefore does not trade away PGA-compatible output.
+
 `pga2 annotate ...` remains accepted for compatibility, but `annotate` is unnecessary.
 
 ## Options
@@ -115,6 +159,7 @@ An existing output directory is announced in the Rich terminal UI, then replaced
 | `-d`, `--redundancy` | `N` | Retain redundant or pseudogene CDS candidates |
 | `-q`, `--qcoverage` | `0.5,2.0` | Query-coverage warning and filtering range |
 | `-o`, `--out` | `gb` | Output directory |
+| `-j`, `--threads` | `1` | Requested concurrent target annotations; automatically capped to processor capacity |
 | `-f`, `--form` | `circular` | Output topology |
 | `-w`, `--warning` | `warning` | Warning-log prefix |
 | `--blast-dir` | automatic | BLAST+ directory |

@@ -4,6 +4,7 @@ from click.testing import CliRunner
 
 import cli as cli_module
 from cli import _configuration, cli, main
+from pipeline import ExecutionPlan
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -90,8 +91,9 @@ def test_click_help_uses_a_single_command_surface_and_short_version_option() -> 
     assert "Commands:" not in help_result.output
     assert "--makeblastdb" not in help_result.output
     assert "--overwrite" not in help_result.output
+    assert "-j, --threads N" in help_result.output
     assert version_result.exit_code == 0
-    assert "pga2, version 2.0.0" in version_result.output
+    assert "pga2, version 2.1.0" in version_result.output
 
 
 def test_reference_aliases_resolve_to_bundled_reference_directories() -> None:
@@ -107,6 +109,7 @@ def test_reference_aliases_resolve_to_bundled_reference_directories() -> None:
         "qcoverage": "0.5,2.0",
         "topology": "circular",
         "warning_prefix": "warning",
+        "threads": 1,
         "preflight": False,
     }
 
@@ -115,6 +118,7 @@ def test_reference_aliases_resolve_to_bundled_reference_directories() -> None:
     gym = _configuration(base)
 
     assert ang.reference_dir == PROJECT_DIR / "src" / "reference" / "angiosperms"
+    assert ang.threads == 1
     assert gym.reference_dir == PROJECT_DIR / "src" / "reference" / "gymnosperms"
 
 
@@ -129,3 +133,26 @@ def test_installed_reference_aliases_fall_back_to_runtime_data(
     monkeypatch.setattr(cli_module.sys, "prefix", str(tmp_path))
 
     assert cli_module._bundled_reference_directory("angiosperms") == reference
+
+
+def test_thread_limit_is_reported_as_info_without_rejecting_the_run(
+    monkeypatch,
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setattr(
+        cli_module,
+        "execution_plan",
+        lambda config: ExecutionPlan(
+            logical_processors=12,
+            requested_target_workers=config.threads,
+            target_workers=3,
+            blast_workers_per_target=4,
+        ),
+    )
+    monkeypatch.setattr(cli_module, "annotate", lambda config: [])
+
+    result = runner.invoke(cli, ["-r", "reference", "-t", "target", "-j", "5"])
+
+    assert result.exit_code == 0
+    assert "INFO:" in result.output
+    assert "reduced from 5 to 3" in result.output

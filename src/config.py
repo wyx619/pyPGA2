@@ -53,6 +53,7 @@ class AnnotationConfig:
     qcoverage: CoverageRange = CoverageRange()
     topology: str = "circular"
     warning_prefix: str = "warning"
+    threads: int = 1
 
     def __post_init__(self) -> None:
         if self.inverted_repeat_minimum < 1:
@@ -61,6 +62,8 @@ class AnnotationConfig:
             raise ConfigurationError("pidentity must be between 0 and 100")
         if self.topology not in {"circular", "linear"}:
             raise ConfigurationError("form must be either circular or linear")
+        if self.threads < 1:
+            raise ConfigurationError("threads must be a positive integer")
         if not self.warning_prefix.strip():
             raise ConfigurationError("warning must not be empty")
         warning_path = Path(self.warning_prefix)

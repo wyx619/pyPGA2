@@ -68,9 +68,7 @@ def find_inverted_repeat(
     database_prefix = work_dir / "ir_doubled"
     output_path = work_dir / "ir.blast.tsv"
     write_fasta(doubled, doubled_path)
-    runner.make_database(
-        doubled_path, database_prefix, log_path=work_dir / "makeblastdb.ir.log"
-    )
+    runner.make_database(doubled_path, database_prefix)
     runner._run(
         [
             str(runner.paths.blastn),
@@ -87,7 +85,6 @@ def find_inverted_repeat(
             "-out",
             str(output_path),
         ],
-        log_path=work_dir / "screen.log",
     )
 
     candidates = {}

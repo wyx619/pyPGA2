@@ -17,9 +17,9 @@ from rich.table import Table
 from rich.text import Text
 
 from config import AnnotationConfig, ConfigurationError, CoverageRange
-from pipeline import annotate, preflight
+from pipeline import annotate, execution_plan, preflight
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 REFERENCE_ALIASES = {
     "ang": "angiosperms",
     "gym": "gymnosperms",
@@ -113,6 +113,15 @@ def _annotation_options() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
             help="Output directory.",
         ),
         click.option(
+            "-j",
+            "--threads",
+            type=click.IntRange(min=1),
+            default=1,
+            show_default=True,
+            metavar="N",
+            help="Concurrent target annotations; capped to available processors.",
+        ),
+        click.option(
             "-f",
             "--form",
             "topology",
@@ -181,6 +190,7 @@ def _configuration(options: dict[str, Any]) -> AnnotationConfig:
         qcoverage=CoverageRange.parse(options["qcoverage"]),
         topology=options["topology"].lower(),
         warning_prefix=options["warning_prefix"],
+        threads=options["threads"],
     )
 
 
@@ -218,6 +228,13 @@ def _run_annotation(options: dict[str, Any]) -> None:
         if options["preflight"]:
             _show_preflight(preflight(config))
             return
+        plan = execution_plan(config)
+        if plan.target_workers_were_limited:
+            _console().print(
+                "[dim]INFO:[/] "
+                f"--threads reduced from {plan.requested_target_workers} to "
+                f"{plan.target_workers} for {plan.logical_processors} logical processors."
+            )
         if (
             config.output_dir.exists()
             and config.output_dir.is_dir()
@@ -273,6 +290,7 @@ class RichCommand(click.Command):
                     "redundancy",
                     "qcoverage",
                     "output_dir",
+                    "threads",
                     "topology",
                     "warning_prefix",
                 ),
