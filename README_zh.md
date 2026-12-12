@@ -158,6 +158,12 @@ uv run pytest -q
 uv run ruff check src tests
 ```
 
+要使用真实 BLAST+ 运行本地集成测试，将可执行文件放入 `validation/blast` 或加入 `PATH`，再单独运行该用例。
+
+```bash
+uv run pytest -q validation/test_blast_integration.py
+```
+
 可选的 Perl/Python 对齐工具会使用调用者提供的参考和目标目录，比较 GenBank 语义及 warning 日志：
 
 ```bash

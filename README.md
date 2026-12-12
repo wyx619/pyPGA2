@@ -176,6 +176,13 @@ uv run pytest -q
 uv run ruff check src tests
 ```
 
+Run the local BLAST+ integration test after placing the executables in
+`validation/blast` or making them available on `PATH`.
+
+```bash
+uv run pytest -q validation/test_blast_integration.py
+```
+
 The optional Perl/Python parity runner compares GenBank semantics and warning logs using reference and target directories supplied by the caller:
 
 ```bash
