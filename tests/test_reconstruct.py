@@ -87,6 +87,9 @@ def test_reconstructs_simple_cds_and_round_trips_genbank(tmp_path: Path) -> None
 
     assert record.annotations["topology"] == "circular"
     assert record.features[0].location.strand == 1
+    assert record.features[0].qualifiers["note"] == [
+        "Annotation Method :: PGA-Plastid Genome Annotator"
+    ]
     assert [
         (feature.type, feature.qualifiers.get("gene"))
         for feature in record.features[1:]
@@ -105,6 +108,7 @@ def test_reconstructs_simple_cds_and_round_trips_genbank(tmp_path: Path) -> None
 def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features(
     tmp_path: Path,
 ) -> None:
+    notes = ["Annotation Method :: PGA-Plastid Genome Annotator", "Original note"]
     input_record = SeqRecord(
         Seq("A" * 90), id="MN123456.1", name="MN123456", description="A plastome record"
     )
@@ -122,6 +126,7 @@ def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features
         source_qualifiers={
             "organism": ["Rosa example"],
             "country": ["China: Shandong"],
+            "note": notes.copy(),
         },
     )
     config = AnnotationConfig(
@@ -140,6 +145,7 @@ def test_reconstruct_preserves_genbank_target_metadata_but_replaces_old_features
     assert record.annotations["taxonomy"] == ["Eukaryota", "Viridiplantae"]
     assert [feature.type for feature in record.features] == ["source"]
     assert record.features[0].qualifiers["country"] == ["China: Shandong"]
+    assert record.features[0].qualifiers["note"] == notes
 
 
 def test_reconstructs_compound_protein_exons() -> None:

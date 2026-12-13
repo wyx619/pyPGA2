@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
@@ -70,17 +71,46 @@ def _exon_parts(feature: SeqFeature) -> list[object]:
     return [location] if location is not None else []
 
 
+def _split_linked_rps12(entries: list[SeqFeature]) -> list[SeqFeature]:
+    """Recover the shared exon and each two-exon tail of linked rps12 CDSs."""
+    shared = None
+    tails = []
+    for entry in entries:
+        parts = entry.location.parts
+        if len(parts) != 3:
+            return []
+        # PGA classifies the three segments by end - start, not their order
+        # in the GenBank join (which can differ between repeat copies).
+        short, first, long = sorted(parts, key=len)
+        if not (len(short) - 1 < 50 < len(first) - 1 < 200 < len(long) - 1):
+            return []
+        if shared is not None and first != shared.location:
+            return []
+        if shared is None:
+            shared = SeqFeature(first, type="CDS", qualifiers=entry.qualifiers)
+        tails.append(
+            SeqFeature(
+                CompoundLocation([long, short]), type="CDS", qualifiers=entry.qualifiers
+            )
+        )
+    return [shared, *tails] if shared is not None else []
+
+
 def _logical_features(record: SeqRecord) -> list[SeqFeature]:
-    """Merge features split across the origin of a circular reference."""
+    """Merge origin fragments and separate shared trans-spliced CDS segments."""
     candidates: dict[tuple[str, str], list[SeqFeature]] = defaultdict(list)
     for feature in record.features:
         name = _gene_name(feature)
         if name and _feature_kind(feature) is not None and feature.location is not None:
             candidates[(feature.type, name)].append(feature)
 
-    merged_for: dict[int, SeqFeature] = {}
+    merged_for: dict[int, list[SeqFeature]] = {}
     consumed: set[int] = set()
-    for entries in candidates.values():
+    for key, entries in candidates.items():
+        if key == ("CDS", "rps12") and (split := _split_linked_rps12(entries)):
+            merged_for[record.features.index(entries[0])] = split
+            consumed.update(id(entry) for entry in entries)
+            continue
         start_edge = next(
             (
                 feature
@@ -119,23 +149,31 @@ def _logical_features(record: SeqRecord) -> list[SeqFeature]:
         first_index = min(
             record.features.index(start_edge), record.features.index(end_edge)
         )
-        merged_for[first_index] = merged
+        merged_for[first_index] = [merged]
         consumed.update({id(start_edge), id(end_edge)})
 
     logical: list[SeqFeature] = []
     for index, feature in enumerate(record.features):
         if index in merged_for:
-            logical.append(merged_for[index])
+            logical.extend(merged_for[index])
         if id(feature) not in consumed:
             logical.append(feature)
     return logical
 
 
-def extract_reference_features(records: list[SeqRecord]) -> list[ReferenceFeature]:
+def extract_reference_features(records: Iterable[SeqRecord]) -> list[ReferenceFeature]:
     """Create query entries corresponding to PGA's four query FASTA groups."""
     features: list[ReferenceFeature] = []
+    used_ids: set[str] = set()
     for record in records:
         record_id = record.id
+        # Different reference files can carry the same accession. Keep their
+        # votes independent without changing the source GenBank records.
+        suffix = 2
+        while record_id in used_ids:
+            record_id = f"{record.id}_{suffix}"
+            suffix += 1
+        used_ids.add(record_id)
         for feature in _logical_features(record):
             kind = _feature_kind(feature)
             name = _gene_name(feature)
@@ -253,9 +291,11 @@ def extract_reference_features(records: list[SeqRecord]) -> list[ReferenceFeatur
 
 
 def load_reference_features(reference_dir: Path) -> list[ReferenceFeature]:
-    all_features: list[ReferenceFeature] = []
-    for path in discover_genbank_files(reference_dir):
-        all_features.extend(extract_reference_features(read_genbank(path)))
+    all_features = extract_reference_features(
+        record
+        for path in discover_genbank_files(reference_dir)
+        for record in read_genbank(path)
+    )
     if not all_features:
         raise ValueError(
             f"No supported gene/CDS/tRNA/rRNA features found in {reference_dir}"
@@ -267,9 +307,15 @@ def unique_reference_features(
     features: list[ReferenceFeature],
 ) -> list[ReferenceFeature]:
     """Prefer one stable query per logical reference key and query class."""
-    selected: dict[tuple[str, str, str], ReferenceFeature] = {}
+    selected: dict[tuple[str, str, str, str], ReferenceFeature] = {}
     for feature in features:
-        key = (feature.reference_key, feature.query_kind, str(feature.sequence))
+        # Identical queries from different references each carry a coordinate vote.
+        key = (
+            feature.record_id,
+            feature.reference_key,
+            feature.query_kind,
+            str(feature.sequence),
+        )
         selected.setdefault(key, feature)
     return sorted(
         selected.values(),

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,68 @@ def _match(reference: ReferenceFeature, start: int, end: int) -> MatchedFeature:
             bitscore=100,
         ),
     )
+
+
+def _vote(
+    record: str, start: int, identity: float, name: str = "generic"
+) -> MatchedFeature:
+    ref = ReferenceFeature(
+        name,
+        "CDS",
+        record,
+        SimpleLocation(0, 90, strand=1),
+        Seq("M" * 30),
+        "protein_cds",
+    )
+    match = _match(ref, start, start + 89)
+    return replace(match, hit=replace(match.hit, identity=identity))
+
+
+def test_consensus_separates_reference_anchor_from_coordinate_support() -> None:
+    best = _vote("A", 101, 99)
+    votes = [best, _vote("B", 104, 91), _vote("C", 104, 89)]
+    for order in (votes, votes[::-1]):
+        (selected,) = LocusEvidence.from_matches("generic", order).protein_matches
+        assert selected.reference == best.reference
+        assert selected.hit.subject_interval == (104, 193)
+
+
+def test_tied_votes_are_stable_and_repeat_copies_do_not_outvote_a_reference() -> None:
+    best = _vote("A", 101, 99)
+    other = _vote("B", 104, 95)
+    copy = replace(other, reference=replace(other.reference, source_order=2))
+    for order in ([other, copy, best], [best, copy, other]):
+        assert LocusEvidence.from_matches("generic", order).protein_matches == (best,)
+
+
+@pytest.mark.parametrize(
+    ("name", "number", "ordered"),
+    [
+        ("clpP", 3, True),
+        ("ycf3", 3, True),
+        ("rps12", 2, True),
+        ("other", 3, False),
+        ("clpP", 2, False),
+    ],
+)
+@pytest.mark.parametrize("strand", [-1, 1])
+def test_coding_order_is_limited_to_legacy_splice_layouts(
+    name: str, number: int, ordered: bool, strand: int
+) -> None:
+    votes = []
+    for record, start in (("A", 201), ("B", 201), ("C", 201 - strand * 3)):
+        match = _vote(record, start, 95, name)
+        ref = replace(match.reference, query_kind="protein_exon", exon_number=number)
+        votes.append(
+            MatchedFeature(
+                ref,
+                replace(
+                    match.hit, query_id=ref.query_id, subject_end=start + strand * 89
+                ),
+            )
+        )
+    (chosen,) = LocusEvidence.from_matches(name, votes).matches
+    assert chosen.hit.subject_start == (201 - strand * 3 if ordered else 201)
 
 
 def test_resolver_emits_cds_from_protein_evidence_once() -> None:
@@ -176,7 +239,7 @@ def test_redundant_cds_is_kept_with_coverage_warning_but_not_repeat_eligible(
     monkeypatch.setattr(
         annotation,
         "recover_single_exon_cds_location",
-        lambda target, match: SimpleLocation(10, 80, strand=1),
+        lambda target, match, *, warn: SimpleLocation(10, 80, strand=1),
     )
 
     resolved = resolver._resolve_locus(
@@ -216,7 +279,7 @@ def test_short_single_cds_is_not_annotated(monkeypatch) -> None:
     monkeypatch.setattr(
         annotation,
         "recover_single_exon_cds_location",
-        lambda target, match: SimpleLocation(10, 58, strand=1),
+        lambda target, match, *, warn: SimpleLocation(10, 58, strand=1),
     )
 
     assert (

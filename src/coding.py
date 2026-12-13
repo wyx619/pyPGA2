@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 
@@ -1108,6 +1109,14 @@ class _SplicedCdsRecovery:
             and terminal_match.hit.query_start == 1
             and terminal_match.hit.query_end < len(terminal_match.reference.sequence)
         )
+        # An in-frame terminal stop already closes the assembled CDS. A second
+        # stop just outside it must not extend the last exon by another codon.
+        if (
+            (complete is None or partial_complete_witness)
+            and has_complete_exon_evidence
+            and self._is_complete_cds(parts)
+        ):
+            return parts
         if (
             (complete is None or partial_complete_witness)
             and has_complete_exon_evidence
@@ -1392,7 +1401,9 @@ def _terminal_anchor_start(
         anchor = reference_protein[
             reference_offset : reference_offset + _CDS_TERMINAL_ANCHOR_LENGTH
         ]
-        for distance in range(_CDS_TERMINAL_ANCHOR_LENGTH, (len(translation) + 2) // 3):
+        # PGA bounds this scan by the nucleotide window divided by three.
+        # The translation already includes one residue per (partial) codon.
+        for distance in range(_CDS_TERMINAL_ANCHOR_LENGTH, len(translation)):
             target_start = len(translation) - distance
             if (
                 translation[target_start : target_start + _CDS_TERMINAL_ANCHOR_LENGTH]
@@ -1428,6 +1439,15 @@ class _LegacySingleExonCdsRecovery:
 
     target: TargetSequence
     match: MatchedFeature
+    warn: Callable[[str], None] | None = None
+
+    def _internal_stop(self) -> None:
+        if self.warn is not None:
+            direction = "positive" if self.match.hit.subject_strand == 1 else "negative"
+            self.warn(
+                f"Warning: {self.match.reference.name} ({direction} no-intron PCG) "
+                "has not been annotated due to internal stop codon!"
+            )
 
     @property
     def sequence(self) -> str:
@@ -1518,6 +1538,7 @@ class _LegacySingleExonCdsRecovery:
             if recovered_start is None:
                 recovered_start = start2
             if recovered_start <= start_left + (upstream_stop or 0) * 3:
+                self._internal_stop()
                 return None
 
         return _one_based_location(
@@ -1585,6 +1606,7 @@ class _LegacySingleExonCdsRecovery:
             if high is None:
                 high = start2
             if high >= start_right - (upstream_stop or 0) * 3:
+                self._internal_stop()
                 return None
 
         return _one_based_location(
@@ -1596,7 +1618,10 @@ class _LegacySingleExonCdsRecovery:
 
 
 def recover_single_exon_cds_location(
-    target: TargetSequence, match: MatchedFeature
+    target: TargetSequence,
+    match: MatchedFeature,
+    *,
+    warn: Callable[[str], None] | None = None,
 ) -> SimpleLocation | None:
     """Recover one non-compound CDS directly from its TBLASTN HSP."""
     source_feature = match.reference.source_feature
@@ -1606,7 +1631,7 @@ def recover_single_exon_cds_location(
         source_feature.location, CompoundLocation
     ):
         return None
-    return _LegacySingleExonCdsRecovery(target, match).recover()
+    return _LegacySingleExonCdsRecovery(target, match, warn).recover()
 
 
 def recover_complete_cds_location(

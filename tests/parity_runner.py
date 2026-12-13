@@ -26,6 +26,10 @@ from pipeline import annotate
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 CONSOLE = Console()
+_MISSING_GENES_HEADER = (
+    "All gene names from the reference plastome(s) that were not annotated "
+    "in the target plastome:"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,10 +214,21 @@ def _warning_differences(
     for index in range(max(len(expected_lines), len(actual_lines))):
         left = expected_lines[index] if index < len(expected_lines) else "<missing>"
         right = actual_lines[index] if index < len(actual_lines) else "<missing>"
-        if left != right:
-            differences.append(
-                f"warning line {index + 1}: expected {left!r}, actual {right!r}"
-            )
+        if left == right:
+            continue
+        # Perl emits this one row in hash-key order. Keep duplicate names visible.
+        if (
+            0 < index < min(len(expected_lines), len(actual_lines))
+            and expected_lines[index - 1] == _MISSING_GENES_HEADER
+            and actual_lines[index - 1] == _MISSING_GENES_HEADER
+            and left.endswith("\t")
+            and right.endswith("\t")
+            and sorted(left.split("\t")) == sorted(right.split("\t"))
+        ):
+            continue
+        differences.append(
+            f"warning line {index + 1}: expected {left!r}, actual {right!r}"
+        )
     return tuple(differences)
 
 
@@ -247,7 +262,9 @@ def run_parity(
     if not blast_dir.is_dir():
         raise ParityError(f"BLAST directory does not exist: {blast_dir}")
 
-    with TemporaryDirectory(prefix=".pga2-parity-", dir=PROJECT_DIR) as temporary:
+    cache = PROJECT_DIR / ".pytest_cache"
+    cache.mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix="pga2-parity-", dir=cache) as temporary:
         workspace = Path(temporary)
         perl_inputs = workspace / "perl-inputs"
         python_inputs = workspace / "python-inputs"

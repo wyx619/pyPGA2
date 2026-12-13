@@ -90,9 +90,10 @@ def _source_feature(target: TargetSequence, length: int) -> SeqFeature:
     qualifiers.setdefault("organism", [str(organism)])
     qualifiers.setdefault("organelle", ["plastid:chloroplast"])
     qualifiers.setdefault("mol_type", ["genomic DNA"])
-    qualifiers.setdefault("note", []).append(
-        "Annotation Method :: PGA-Plastid Genome Annotator"
-    )
+    method = "Annotation Method :: PGA-Plastid Genome Annotator"
+    notes = qualifiers.setdefault("note", [])
+    if method not in notes:
+        notes.append(method)
     return SeqFeature(
         location=SimpleLocation(0, length, strand=1),
         type="source",

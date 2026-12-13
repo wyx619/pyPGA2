@@ -8,8 +8,8 @@ one or more final ``ResolvedFeature`` values exactly once.
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from itertools import pairwise
 
@@ -73,7 +73,7 @@ class LocusEvidence:
 
     @classmethod
     def from_matches(cls, name: str, matches: list[MatchedFeature]) -> LocusEvidence:
-        ordered = tuple(matches)
+        ordered = _select_locus_matches(matches)
         return cls(
             name=name,
             matches=ordered,
@@ -145,6 +145,94 @@ def _catalog(matches: list[MatchedFeature]) -> list[LocusEvidence]:
 def _has_compound_source(match: MatchedFeature) -> bool:
     source = match.reference.source_feature
     return source is not None and isinstance(source.location, CompoundLocation)
+
+
+def _consensus_match(
+    candidates: list[MatchedFeature], *, in_coding_order: bool
+) -> MatchedFeature:
+    """Choose the reference anchor and the target interval independently."""
+    if len(candidates) == 1:
+        return candidates[0]
+
+    # Each reference has one vote, even when its IR copies differ.
+    by_record = {}
+    for match in sorted(candidates, key=_reference_order):
+        by_record[match.reference.record_id] = match
+    ranked = sorted(
+        by_record.values(),
+        key=lambda match: (-match.hit.identity, -match.hit.alignment_length),
+    )
+    anchor = ranked[0]
+    intervals = Counter(
+        (match.hit.subject_start, match.hit.subject_end) for match in ranked
+    )
+    if in_coding_order:
+        interval = min(intervals) if anchor.hit.subject_strand == 1 else max(intervals)
+    else:
+        # Counter preserves the ranking above when support is tied.
+        interval = intervals.most_common(1)[0][0]
+    hit = next(
+        match.hit
+        for match in ranked
+        if (match.hit.subject_start, match.hit.subject_end) == interval
+    )
+    return MatchedFeature(anchor.reference, hit)
+
+
+def _select_locus_matches(matches: list[MatchedFeature]) -> tuple[MatchedFeature, ...]:
+    """Reduce competing references to one set of evidence per locus."""
+    if len({match.reference.record_id for match in matches}) <= 1:
+        return tuple(matches)
+
+    # A simple CDS plus only exon hits can represent a shared exon. When
+    # complete CDSs of both types compete, require a record showing both.
+    proteins = [m for m in matches if m.reference.query_kind == "protein_cds"]
+    simple = {m.reference.record_id for m in proteins if not _has_compound_source(m)}
+    compound = {m.reference.record_id for m in proteins if _has_compound_source(m)}
+    trans_spliced = bool(simple and (not compound or simple & compound))
+    groups: dict[tuple[str, int | None], list[MatchedFeature]] = defaultdict(list)
+    for match in matches:
+        ref = match.reference
+        kind = ref.query_kind
+        if trans_spliced and kind == "protein_cds" and not _has_compound_source(match):
+            kind = "shared_cds"
+        groups[kind, ref.exon_number].append(match)
+
+    # PGA_v2.pl uses coding order only for these three splice layouts.
+    name = matches[0].reference.name
+    ordered_exons = (name in {"clpP", "ycf3"} and ("protein_exon", 3) in groups) or (
+        name in {"rps12", "rps12+2"} and ("protein_exon", 2) in groups
+    )
+    chosen = {
+        key: _consensus_match(
+            group, in_coding_order=ordered_exons and key[0] != "shared_cds"
+        )
+        for key, group in groups.items()
+    }
+    # Use a common exon layout even when different references supply the
+    # strongest sequence for each exon. Keep their individual anchor sequences.
+    for kind in ("protein_exon", "nucleotide_rna"):
+        keys = [key for key in chosen if key[0] == kind and key[1] is not None]
+        if not keys:
+            continue
+        sources = [chosen[key] for key in keys]
+        complete = chosen.get(("protein_cds", None))
+        if kind == "protein_exon" and complete and _has_compound_source(complete):
+            sources.insert(0, complete)
+        layout = max(
+            (m.reference.source_feature for m in sources if _has_compound_source(m)),
+            key=lambda feature: len(feature.location.parts),
+            default=None,
+        )
+        if layout is not None:
+            if kind == "protein_exon" and complete is not None:
+                ref = replace(complete.reference, source_feature=layout)
+                chosen["protein_cds", None] = MatchedFeature(ref, complete.hit)
+            for key in keys:
+                match = chosen[key]
+                ref = replace(match.reference, source_feature=layout)
+                chosen[key] = MatchedFeature(ref, match.hit)
+    return tuple(chosen.values())
 
 
 def _compound_groups(
@@ -408,7 +496,9 @@ class AnnotationResolver:
     def _resolve_single_cds(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
         resolved: list[ResolvedFeature] = []
         for match in evidence.protein_matches:
-            location = recover_single_exon_cds_location(self.target, match)
+            location = recover_single_exon_cds_location(
+                self.target, match, warn=self._warning_once
+            )
             if location is None:
                 continue
             reference_length = len(match.reference.nucleotide_sequence or "")

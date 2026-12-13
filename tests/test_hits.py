@@ -1,21 +1,25 @@
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from Bio.Seq import Seq
 from Bio.SeqFeature import SimpleLocation
 
 from config import AnnotationConfig
 from hits import MatchedFeature, filter_matches, select_best_hits
-from models import BlastHit, ReferenceFeature
+from models import BlastHit, QueryKind, ReferenceFeature
 
 
-def _reference(name: str = "psbA", query_kind: str = "protein_cds") -> ReferenceFeature:
+def _reference(
+    name: str = "psbA", query_kind: QueryKind = "protein_cds"
+) -> ReferenceFeature:
     return ReferenceFeature(
         name=name,
-        kind="CDS",
+        kind="gene" if query_kind == "nucleotide_gene" else "CDS",
         record_id="reference",
         location=SimpleLocation(0, 12, strand=1),
         sequence=Seq("MPEP"),
-        query_kind=query_kind,  # type: ignore[arg-type]
+        query_kind=query_kind,
     )
 
 
@@ -87,11 +91,65 @@ def test_legacy_pidentity_argument_does_not_change_the_effective_threshold() -> 
     assert not warnings
 
 
-def test_ycf_low_identity_remains_annotatable() -> None:
-    reference = _reference(name="ycf1")
+@pytest.mark.parametrize("name", ["ycf1", "ycf2", "ycf15"])
+def test_ycf_low_identity_remains_annotatable(name: str) -> None:
+    reference = _reference(name=name)
     match = MatchedFeature(reference, _hit(reference.query_id, identity=10, length=4))
 
     selected, warnings = filter_matches([match], _config())
 
     assert selected == [match]
     assert not warnings
+
+
+def test_low_identity_cds_from_another_reference_does_not_reject_the_gene() -> None:
+    gene = _reference(query_kind="nucleotide_gene")
+    weak = _reference()
+    strong = replace(weak, record_id="second")
+    matches = [
+        MatchedFeature(ref, _hit(ref.query_id, identity, 4))
+        for ref, identity in [(gene, 90), (weak, 39), (strong, 40)]
+    ]
+
+    selected, warnings = filter_matches(matches, _config())
+
+    assert selected == [matches[0], matches[2]]
+    assert not warnings
+
+
+@pytest.mark.parametrize(
+    ("name", "cds_identity", "exon_identity", "expected"),
+    [
+        ("atpF", 90, 40, ["gene", "cds", "exon1", "exon2"]),
+        ("atpF", 90, 39, ["cds"]),
+        ("atpF", 39, 90, ["exon1", "exon2"]),
+        ("atpF", 39, 39, []),
+        ("ycf1", 39, 90, ["gene", "cds", "exon1", "exon2"]),
+        ("ycf1", 39, 39, ["gene", "cds"]),
+        ("ycf15", 39, 39, ["gene", "cds"]),
+    ],
+)
+def test_cds_and_exon_groups_are_filtered_independently(
+    name: str, cds_identity: int, exon_identity: int, expected: list[str]
+) -> None:
+    exon = _reference(name, "protein_exon")
+    evidence = {
+        "gene": (_reference(name, "nucleotide_gene"), 90),
+        "cds": (_reference(name), cds_identity),
+        "exon1": (replace(exon, exon_number=1), 39),
+        "exon2": (replace(exon, exon_number=2, record_id="second"), exon_identity),
+    }
+    matches = {
+        label: MatchedFeature(ref, _hit(ref.query_id, identity, 4))
+        for label, (ref, identity) in evidence.items()
+    }
+
+    selected, warnings = filter_matches(list(matches.values()), _config())
+
+    assert selected == [matches[label] for label in expected]
+    if "gene" in expected:
+        assert not warnings
+    else:
+        assert warnings == [
+            f"Warning: {name} has not been annotated due to low similarity with reference!"
+        ]

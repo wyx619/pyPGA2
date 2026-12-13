@@ -1,9 +1,17 @@
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
-from Bio.SeqFeature import CompoundLocation
+import pytest
+from Bio import SeqIO
+from Bio.SeqFeature import CompoundLocation, SeqFeature
 
-from reference import group_reference_features, load_reference_features
+from pga_io import read_genbank
+from reference import (
+    extract_reference_features,
+    group_reference_features,
+    load_reference_features,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 ANGIOSPERM_REFERENCE = PROJECT_DIR / "src" / "reference" / "angiosperms"
@@ -84,3 +92,74 @@ def test_origin_split_trna_is_merged_in_coding_order() -> None:
     }
     assert {len(feature.sequence) for feature in trnh} == {74}
     assert all(isinstance(feature.location, CompoundLocation) for feature in trnh)
+
+
+def test_identical_queries_are_deduplicated_only_within_each_record() -> None:
+    original = next(
+        feature
+        for feature in load_reference_features(ANGIOSPERM_REFERENCE)
+        if feature.name == "rbcL" and feature.query_kind == "protein_cds"
+    )
+    copy = replace(original, location=original.location + 500)
+    other = replace(original, record_id="second_reference")
+
+    queries = group_reference_features([original, copy, other])["protein_cds"]
+
+    assert len(queries) == 2
+    assert {query.query_id for query in queries} == {original.query_id, other.query_id}
+
+
+def test_reference_files_with_the_same_accession_keep_distinct_votes(
+    tmp_path: Path,
+) -> None:
+    (record,) = read_genbank(ANGIOSPERM_REFERENCE / "Amborella_trichopoda.gb")
+    record.features = [
+        feature
+        for feature in record.features
+        if feature.type == "CDS" and feature.qualifiers.get("gene") == ["rbcL"]
+    ]
+    for name in ("first.gb", "second.gb"):
+        SeqIO.write(record, tmp_path / name, "genbank")
+
+    queries = group_reference_features(load_reference_features(tmp_path))["protein_cds"]
+    assert len({query.record_id for query in queries}) == 2
+    assert len({query.query_id for query in queries}) == 2
+    assert queries[0].sequence == queries[1].sequence
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+def test_linked_rps12_recovers_shared_cds_and_spliced_tails(copies: int) -> None:
+    (record,) = read_genbank(ANGIOSPERM_REFERENCE / "Amborella_trichopoda.gb")
+    record.features = [
+        feature
+        for feature in record.features
+        if feature.type == "CDS" and feature.qualifiers.get("gene") == ["rps12"]
+    ]
+    record.features = record.features[: copies + 1]
+    expected = extract_reference_features([record])
+    shared, *tails = record.features
+    record.features = [
+        SeqFeature(
+            CompoundLocation([*tail.location.parts, shared.location]),
+            type="CDS",
+            qualifiers=tail.qualifiers,
+        )
+        for tail in tails
+    ]
+
+    actual = extract_reference_features([record])
+
+    assert Counter(query.query_kind for query in actual) == {
+        "protein_cds": 1 + copies,
+        "protein_exon": 2 * copies,
+    }
+    for query, original in zip(actual, expected, strict=True):
+        assert query.location.parts == original.location.parts
+        assert query.exon_number == original.exon_number
+        assert query.sequence == original.sequence
+
+    # A shared interval alone does not make an unrelated CDS trans-spliced.
+    for feature in record.features:
+        feature.qualifiers["gene"] = ["other"]
+    unchanged = extract_reference_features([record])
+    assert sum(query.exon_number == 3 for query in unchanged) == copies

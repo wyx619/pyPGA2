@@ -61,28 +61,55 @@ def select_best_hits(
     return matched
 
 
+def _identity_exempt(name: str) -> bool:
+    # PGA matches these substrings, including names such as ycf15.
+    return "ycf1" in name or "ycf2" in name
+
+
 def passes_identity_threshold(match: MatchedFeature, config: AnnotationConfig) -> bool:
-    """Apply PGA's effective protein identity gate and ycf1/ycf2 exceptions."""
-    if not match.reference.query_kind.startswith("protein"):
-        return True
-    if match.reference.name in {"ycf1", "ycf2"}:
-        return True
-    return match.hit.identity >= config.effective_protein_identity_minimum
+    """A low-identity ycf CDS survives, but only a passing exon rescues siblings."""
+    ref = match.reference
+    return (
+        not ref.query_kind.startswith("protein")
+        or match.hit.identity >= config.effective_protein_identity_minimum
+        or (ref.query_kind == "protein_cds" and _identity_exempt(ref.name))
+    )
 
 
 def filter_matches(
     matches: list[MatchedFeature], config: AnnotationConfig
 ) -> tuple[list[MatchedFeature], list[str]]:
-    """Filter low-identity protein hits and return compatibility-oriented warnings."""
-    selected: list[MatchedFeature] = []
-    warnings: list[str] = []
-    rejected_genes: set[str] = set()
+    """Evaluate CDS and exon support independently across all references."""
+    supported: dict[tuple[str, str], bool] = {}
     for match in matches:
-        if passes_identity_threshold(match, config):
-            selected.append(match)
-        elif match.reference.name not in rejected_genes:
-            rejected_genes.add(match.reference.name)
-            warnings.append(
-                f"Warning: {match.reference.name} has not been annotated due to low similarity with reference!"
+        ref = match.reference
+        if ref.query_kind in {"protein_cds", "protein_exon"}:
+            key = (ref.name, ref.query_kind)
+            supported[key] = supported.get(key, False) or passes_identity_threshold(
+                match, config
             )
+
+    rejected_genes = {
+        name
+        for (name, _), passed in supported.items()
+        if not passed and not _identity_exempt(name)
+    }
+    selected: list[MatchedFeature] = []
+    for match in matches:
+        ref = match.reference
+        # One passing exon rescues its siblings. Whole CDS hits must pass individually.
+        if ref.query_kind == "protein_exon" and not supported[ref.name, ref.query_kind]:
+            continue
+        if ref.query_kind == "protein_cds" and not passes_identity_threshold(
+            match, config
+        ):
+            continue
+        if ref.query_kind == "nucleotide_gene" and ref.name in rejected_genes:
+            continue
+        selected.append(match)
+
+    warnings = [
+        f"Warning: {name} has not been annotated due to low similarity with reference!"
+        for name in sorted(rejected_genes)
+    ]
     return selected, warnings
