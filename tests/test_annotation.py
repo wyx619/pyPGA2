@@ -312,6 +312,52 @@ def test_qcoverage_uses_perl_strict_open_bounds(length: int, accepted: bool) -> 
     )
 
 
+@pytest.mark.parametrize("strand, shift", [(1, 0), (-1, 2)])
+def test_distant_three_exons_keep_middle_with_legacy_phase(strand, shift):
+    target = TargetSequence(Path("target.fasta"), SeqRecord(Seq("A" * 5000)))
+    source = SeqFeature(
+        CompoundLocation(
+            [
+                SimpleLocation(0, 31, strand=1),
+                SimpleLocation(100, 130, strand=1),
+                SimpleLocation(200, 229, strand=1),
+            ]
+        ),
+        type="CDS",
+    )
+    matches = []
+    for i, part in enumerate(source.location.parts, 1):
+        ref = ReferenceFeature(
+            "far",
+            "CDS",
+            "reference",
+            part,
+            Seq("M" * 10),
+            "protein_exon",
+            exon_number=i,
+            source_feature=source,
+        )
+        start = 2001 + strand * (i - 2) * 1900
+        match = _match(ref, start, start + 29)
+        if strand < 0:
+            match = replace(
+                match,
+                hit=replace(match.hit, subject_start=start + 29, subject_end=start),
+            )
+        matches.append(match)
+    resolver = annotation.AnnotationResolver(
+        target,
+        AnnotationConfig(Path("reference"), Path("target"), Path("out"), Path("blast")),
+        warnings=[],
+    )
+    result = resolver._resolve_locus(LocusEvidence.from_matches("far", matches))
+    expected = SimpleLocation(2000, 2030 + shift, strand=strand)
+    assert [(item.feature_type, item.location) for item in result] == [
+        ("gene", expected),
+        ("CDS", expected),
+    ]
+
+
 def test_spliced_cds_rejects_exons_separated_by_legacy_limit(monkeypatch) -> None:
     target = TargetSequence(
         Path("target.fasta"), SeqRecord(Seq("A" * 10_000), id="target")
@@ -469,6 +515,18 @@ def test_missing_short_first_exon_uses_gene_and_second_exon_reading_frames() -> 
         ("gene", SimpleLocation(99, 417, strand=1)),
         ("CDS", CompoundLocation(parts, operator="join")),
     ]
+
+
+def test_reverse_trna_start_at_last_base_has_no_empty_origin_part():
+    sequence = Seq("A" * 100 + "GTACCGATAC" + "C" * 50 + "TCGTAGCAGT")
+    target = TargetSequence(Path("target.fasta"), SeqRecord(sequence))
+    location = SimpleLocation(100, 170, strand=-1)
+    ref = ReferenceFeature(
+        "rna", "tRNA", "ref", location, location.extract(sequence), "nucleotide_gene"
+    )
+    match = _match(ref, 101, 170)
+    match = replace(match, hit=replace(match.hit, subject_start=170, subject_end=101))
+    assert annotation.recover_trna_location(target, match) == location
 
 
 def test_spliced_rna_uses_gene_boundary_when_exon_hsps_conflict() -> None:

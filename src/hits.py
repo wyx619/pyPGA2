@@ -83,6 +83,10 @@ def filter_matches(
     supported: dict[tuple[str, str], bool] = {}
     for match in matches:
         ref = match.reference
+        # PGA_v2.pl:1000 only emits a whole-CDS query for unspliced CDSs.
+        # A synthetic joined query must not veto the nucleotide gene hit.
+        if ref.query_kind == "protein_cds" and len(ref.location.parts) > 1:
+            continue
         if ref.query_kind in {"protein_cds", "protein_exon"}:
             key = (ref.name, ref.query_kind)
             supported[key] = supported.get(key, False) or passes_identity_threshold(

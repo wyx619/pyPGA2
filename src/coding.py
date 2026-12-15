@@ -313,7 +313,7 @@ def _trna_anchor_location(
                 break
         if start_new is None or end_new is None:
             return None
-        start_new %= length
+        start_new = ((start_new - 1) % length) + 1
         end_new = ((end_new - 1) % length) + 1
         if start_new > end_new:
             return CompoundLocation(
@@ -362,7 +362,7 @@ def _trna_anchor_location(
             break
     if start_new is None or end_new is None:
         return None
-    start_new %= length
+    start_new = ((start_new - 1) % length) + 1
     end_new = ((end_new - 1) % length) + 1
     if end_new > start_new:
         return CompoundLocation(
@@ -552,6 +552,7 @@ def _negative_outer_boundaries(
     first_high: int,
     first_low: int,
     second_high: int,
+    fallback_start: bool = False,
 ) -> tuple[int, int] | None:
     """Recover noncanonical negative-strand CDS termini with PGA's ORF scan."""
     sequence_length = len(sequence)
@@ -604,9 +605,10 @@ def _negative_outer_boundaries(
         (index for index, amino_acid in enumerate(downstream) if amino_acid == "*"),
         None,
     )
-    if right_start is None or left_stop is None:
+    if left_stop is None or (right_start is None and not fallback_start):
         return None
-    return start_right - right_start * 3, (second_high + 1) - (left_stop * 3 + 3)
+    high = first_high if right_start is None else start_right - right_start * 3
+    return high, (second_high + 1) - (left_stop * 3 + 3)
 
 
 def _negative_junction_boundaries(
@@ -696,6 +698,30 @@ class _SplicedCdsRecovery:
     complete_match: MatchedFeature | None = None
 
     def recover(self) -> list[SimpleLocation]:
+        if len(self.source_parts) == 3 and len(self.matches_by_number) == 3:
+            first, middle, last = (self.matches_by_number[i].hit for i in (1, 2, 3))
+            if (
+                first.subject_strand
+                == middle.subject_strand
+                == last.subject_strand
+                == -1
+            ):
+                phase = (
+                    first.subject_start
+                    - first.subject_end
+                    + middle.subject_start
+                    - middle.subject_end
+                    + 2
+                ) % 3
+                # PGA_v2.pl:15898-15920: a nonpositive one-based window
+                # start makes Perl substr read from the end of the record.
+                if (
+                    last.subject_start < 9002
+                    and last.subject_start % 3 - (-phase) % 3 <= 0
+                    and last.query_end
+                    < len(self.matches_by_number[3].reference.sequence)
+                ):
+                    return []
         phase_two = self._recover_negative_three_exon_phase_two()
         negative_three_exon_orf = self._recover_negative_three_exon_orf()
         if phase_two is not None and negative_three_exon_orf is not None:
@@ -705,6 +731,18 @@ class _SplicedCdsRecovery:
         if phase_two is not None and self._is_complete_cds(phase_two):
             return phase_two
         parts = self._recover_exons_independently()
+        if (
+            len(parts) == 3
+            and len(self.matches_by_number) == 3
+            and all(p.strand == 1 for p in parts)
+        ):
+            last = self.matches_by_number[3].hit
+            start = last.subject_start - 1
+            if last.subject_strand == 1 and start == parts[2].start:
+                window = str(self.target.sequence[start : start + 9000]).upper()
+                stop = _first_stop(_legacy_translate(window))
+                if stop is not None:
+                    parts[2] = SimpleLocation(start, start + 3 * (stop + 1), strand=1)
         if negative_three_exon_orf is not None:
             return negative_three_exon_orf
         recovered = self._recover_negative_two_exon_orf()
@@ -781,6 +819,7 @@ class _SplicedCdsRecovery:
             first_high=first_high,
             first_low=first_low,
             second_high=third_high,
+            fallback_start=True,
         )
         if outer is None:
             return None
@@ -900,7 +939,11 @@ class _SplicedCdsRecovery:
         if match is None or initial.strand not in {-1, 1}:
             return parts
         hsp = _fallback_hit_location(match)
-        if hsp.strand != initial.strand:
+        if (
+            hsp.strand != initial.strand
+            or hsp.end <= initial.start
+            or initial.end <= hsp.start
+        ):
             return parts
         if initial.strand > 0 and int(initial.start) < int(hsp.start):
             corrected = SimpleLocation(int(hsp.start), int(initial.end), strand=1)
@@ -1274,6 +1317,68 @@ class _SplicedCdsRecovery:
             SimpleLocation(recovered_first_low - 1, coding_start, strand=-1),
             SimpleLocation(coding_end - 1, recovered_second_high, strand=-1),
         ]
+
+
+def recover_two_exon_boundaries(
+    target: TargetSequence,
+    first: MatchedFeature,
+    second: MatchedFeature,
+    first_sequence: Seq,
+) -> list[SimpleLocation] | None:
+    """Apply PGA's noncanonical two-exon scan in reverse coordinates on either strand."""
+    strand = first.hit.subject_strand
+    if strand != second.hit.subject_strand:
+        return None
+    sequence = str(target.sequence).upper()
+    size = len(sequence)
+    start, junction = first.hit.subject_start, second.hit.subject_start
+    if strand == 1:
+        sequence = _reverse_complement(sequence)
+        start, junction = size + 1 - start, size + 1 - junction
+    # PGA_v2.pl:4679 substitutes the gene HSP for a missing exon 1.
+    length = (
+        len(first_sequence)
+        if first.reference.kind == "gene"
+        else abs(first.hit.subject_end - first.hit.subject_start) + 1
+    )
+    low = start - length + 1
+    if not 1 <= junction < low <= start <= size or start - junction >= 4000:
+        return None
+    terminal = second.reference.nucleotide_sequence
+    if not terminal:
+        return None
+    left, right, phase = _legacy_two_exon_reference_peptides(first_sequence, terminal)
+    outer = _negative_outer_boundaries(
+        sequence,
+        first_high=start,
+        first_low=low,
+        second_high=junction,
+        fallback_start=True,
+    )
+    if outer is None:
+        return None
+    high, end = outer
+    splice1, splice2 = _negative_junction_boundaries(
+        sequence,
+        first_low=low,
+        second_high=junction,
+        first_reference=left,
+        second_reference=right,
+        first_reference_length=len(first_sequence),
+        second_reference_length=len(terminal),
+        phase=phase,
+    )
+    if not 1 <= end <= splice2 < splice1 <= high <= size:
+        return None
+    if strand == 1:
+        return [
+            SimpleLocation(size - high, size - splice1 + 1, strand=1),
+            SimpleLocation(size - splice2, size - end + 1, strand=1),
+        ]
+    return [
+        SimpleLocation(splice1 - 1, high, strand=-1),
+        SimpleLocation(end - 1, splice2, strand=-1),
+    ]
 
 
 def recover_spliced_cds_parts(

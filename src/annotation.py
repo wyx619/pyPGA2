@@ -27,6 +27,7 @@ from coding import (
     recover_single_exon_cds_location,
     recover_spliced_cds_parts,
     recover_trna_location,
+    recover_two_exon_boundaries,
     rna_anchor_found,
     trna_anchor_found,
 )
@@ -566,6 +567,83 @@ class AnnotationResolver:
             return []
         source = exon_matches[0].reference.source_feature
         gene_match = next(iter(evidence.gene_matches), None)
+        if len(exon_matches) == 3:
+            first, middle, last = exon_matches
+            if abs(first.hit.subject_start - last.hit.subject_end) > 3000:
+                location = recover_hsp_location(middle)
+                if first.hit.query_start == 1 and location.strand == -1:
+                    shift = (-len(source.location.parts[0])) % 3
+                    location = SimpleLocation(
+                        location.start, location.end + shift, strand=-1
+                    )
+                direction = (
+                    "positive"
+                    if first.hit.subject_start < last.hit.subject_end
+                    else "negative"
+                )
+                self._warning_once(
+                    f"Warning: {evidence.name} ({direction} two-intron PCG) must be checked!"
+                )
+                return [
+                    ResolvedFeature(evidence.name, "gene", location),
+                    ResolvedFeature(evidence.name, "CDS", location, evidence.product),
+                ]
+        if (
+            source is not None
+            and len(source.location.parts) == 2
+            and len(exon_matches) == 2
+        ):
+            first, second = exon_matches
+            if abs(second.hit.subject_end - first.hit.subject_start) >= 4000:
+                direction = "positive" if first.hit.subject_strand == 1 else "negative"
+                self._warning_once(
+                    f"Warning: {evidence.name} ({direction} one-intron PCG) "
+                    "has not been annotated due to two far exons!"
+                )
+                return []
+            if (
+                gene_match is not None
+                and first.hit.subject_strand == second.hit.subject_strand
+                and first.reference.nucleotide_sequence
+                and evidence.name not in {"petB", "petD", "rpl16"}
+            ):
+                observed = [recover_hsp_location(m) for m in exon_matches]
+                coding = CompoundLocation(observed).extract(self.target.sequence)
+                phase = len(first.reference.nucleotide_sequence) % 3
+                recovered = None
+                if (
+                    first.hit.query_start == 1
+                    and is_complete_cds_sequence(coding)
+                    and not phase
+                    and _outer_span(observed) > len(coding)
+                ):
+                    recovered = observed
+                elif (
+                    first.hit.query_start > 1
+                    or gene_match.hit.query_start > 1
+                    or (
+                        first.hit.subject_start == gene_match.hit.subject_start
+                        and abs(second.hit.subject_end - gene_match.hit.subject_end)
+                        == 1
+                        and not is_complete_cds_sequence(coding)
+                    )
+                ):
+                    recovered = recover_two_exon_boundaries(
+                        self.target, first, second, first.reference.nucleotide_sequence
+                    )
+                if recovered:
+                    outer = _outer_location(recovered)
+                    return [
+                        ResolvedFeature(evidence.name, "gene", outer),
+                        ResolvedFeature(
+                            evidence.name,
+                            "CDS",
+                            outer
+                            if _lost_single_intron(recovered)
+                            else CompoundLocation(recovered),
+                            evidence.product,
+                        ),
+                    ]
         if (
             source is not None
             and isinstance(source.location, CompoundLocation)
@@ -641,12 +719,29 @@ class AnnotationResolver:
         )
         if missing_first_parts is not None:
             outer = _outer_location(missing_first_parts)
+            first, second = missing_first_parts
+            gap = int(second.start) - int(first.end)
+            phase = len(source.location.parts[0]) % 3
+            offset = int(first.end) - phase
+            joined = (
+                outer.strand == 1
+                and gap >= 0
+                and gap % 3 == 0
+                and "*"
+                not in self.target.sequence[offset : offset + gap].translate(table=11)
+            )
+            if joined:
+                self._warning_once(
+                    f"Warning: {evidence.name} (positive one-intron PCG) lost intron!"
+                )
             return [
                 ResolvedFeature(evidence.name, "gene", outer),
                 ResolvedFeature(
                     evidence.name,
                     "CDS",
-                    CompoundLocation(missing_first_parts, operator="join"),
+                    outer
+                    if joined
+                    else CompoundLocation(missing_first_parts, operator="join"),
                     evidence.product,
                 ),
             ]
@@ -870,7 +965,6 @@ class AnnotationResolver:
             or not isinstance(source.location, CompoundLocation)
             or len(source.location.parts) != 2
             or {match.reference.exon_number for match in exon_matches} != {2}
-            or evidence.protein_matches
         ):
             return None
         first_length = int(source.location.parts[0].end) - int(
@@ -878,6 +972,15 @@ class AnnotationResolver:
         )
         if not 0 < first_length < _MINIMUM_CDS_LENGTH:
             return None
+        if evidence.name in {"rpl16", "petB", "petD"}:
+            return None
+        reference = gene_match.reference.nucleotide_sequence
+        if reference and len(reference) >= first_length:
+            recovered = recover_two_exon_boundaries(
+                self.target, gene_match, exon_matches[0], reference[:first_length]
+            )
+            if recovered or evidence.protein_matches:
+                return recovered
         gene_location = recover_hsp_location(gene_match)
         second_location = recover_hsp_location(exon_matches[0])
         if gene_location.strand != second_location.strand or gene_location.strand != 1:
@@ -1040,6 +1143,13 @@ class AnnotationResolver:
             return []
         resolved: list[ResolvedFeature] = []
         for group in evidence.cds_groups:
+            if len(group) < 2 or len({m.hit.subject_strand for m in group}) > 1:
+                return [
+                    ResolvedFeature(evidence.name, "gene", shared_exon),
+                    ResolvedFeature(
+                        evidence.name, "CDS", shared_exon, evidence.product
+                    ),
+                ]
             parts = recover_spliced_cds_parts(self.target, list(group))
             if not parts:
                 continue
@@ -1052,7 +1162,37 @@ class AnnotationResolver:
                 and self.inverted_repeat is None
             ):
                 continue
+            first = group[0]
+            if first.hit.query_start > 1:
+                # PGA uses a three-residue anchor around the tail's coding start.
+                edge = first.hit.subject_start
+                strand = first.hit.subject_strand
+                offset = edge - 31 if strand > 0 else edge - 30
+                window = self.target.sequence[offset : offset + 60]
+                if strand < 0:
+                    window = window.reverse_complement()
+                peptide = str(window.translate(table=11))
+                for shift in range(min(7, len(first.reference.sequence) - 2)):
+                    motif = str(first.reference.sequence[shift : shift + 3])
+                    index = peptide.find(motif)
+                    if index < 0:
+                        continue
+                    boundary = edge + strand * (index - shift - 10) * 3
+                    if strand > 0 and 1 <= boundary <= parts[0].end:
+                        parts[0] = SimpleLocation(boundary - 1, parts[0].end, strand=1)
+                    elif strand < 0 and parts[0].start < boundary <= len(
+                        self.target.sequence
+                    ):
+                        parts[0] = SimpleLocation(parts[0].start, boundary, strand=-1)
+                    break
             tail_outer = _outer_location(parts)
+            mapped = self._mapped_tail(parts, tail_outer)
+            # PGA sorts segments by genomic position before linking the short first segment.
+            if (
+                min([tail_outer.start] + [p.start for p in mapped or []])
+                < shared_exon.start
+            ):
+                continue
             tail_parts = [tail_outer] if _lost_single_intron(parts) else parts
             resolved.extend(
                 (
@@ -1070,7 +1210,6 @@ class AnnotationResolver:
                     ),
                 )
             )
-            mapped = self._mapped_tail(parts, tail_outer)
             if mapped is None:
                 continue
             mapped_outer = _outer_location(mapped)
@@ -1190,8 +1329,13 @@ class AnnotationResolver:
             ]
         else:
             return None
+        if not all(isinstance(part, SimpleLocation) for part in mapped):
+            return None
+        span = _outer_location(mapped)
         return (
-            mapped if all(isinstance(part, SimpleLocation) for part in mapped) else None
+            mapped
+            if sequence[int(span.start) : int(span.end)] == reverse_copy
+            else None
         )
 
     def _resolve_spliced_rna(self, evidence: LocusEvidence) -> list[ResolvedFeature]:
@@ -1224,8 +1368,16 @@ class AnnotationResolver:
                 # Same-strand exon HSPs separated by several kilobases are
                 # unrelated evidence in PGA's intron-containing tRNA path.
                 continue
-            if inconsistent_parts or (
-                exon_outside_gene and partial_gene_boundary_witness
+            missing_anchor = (
+                evidence.rna_kind == "tRNA"
+                and gene_location == outer
+                and len(group) == 2
+                and any(not trna_anchor_found(self.target, match) for match in group)
+            )
+            if (
+                missing_anchor
+                or inconsistent_parts
+                or (exon_outside_gene and partial_gene_boundary_witness)
             ):
                 fallback = self._spliced_rna_boundary_fallback(gene_location)
                 if fallback is not None:

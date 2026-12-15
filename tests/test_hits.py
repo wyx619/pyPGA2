@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from Bio.Seq import Seq
-from Bio.SeqFeature import SimpleLocation
+from Bio.SeqFeature import CompoundLocation, SimpleLocation
 
 from config import AnnotationConfig
 from hits import MatchedFeature, filter_matches, select_best_hits
@@ -100,6 +100,17 @@ def test_ycf_low_identity_remains_annotatable(name: str) -> None:
 
     assert selected == [match]
     assert not warnings
+
+
+def test_weak_synthetic_join_does_not_veto_gene() -> None:
+    gene = _reference(query_kind="nucleotide_gene")
+    joined = replace(
+        _reference(),
+        location=CompoundLocation([SimpleLocation(0, 6), SimpleLocation(30, 36)]),
+    )
+    nucleotide = MatchedFeature(gene, _hit(gene.query_id, 99, 4))
+    weak = MatchedFeature(joined, _hit(joined.query_id, 39, 4))
+    assert filter_matches([nucleotide, weak], _config()) == ([nucleotide], [])
 
 
 def test_low_identity_cds_from_another_reference_does_not_reject_the_gene() -> None:
