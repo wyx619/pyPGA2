@@ -63,7 +63,9 @@ def find_inverted_repeat(
     sequence = str(record.seq).upper()
     if not sequence:
         return None
-    doubled = SeqRecord(Seq(sequence + sequence), id=record.id, description=record.id)
+    doubled = SeqRecord(
+        Seq(sequence + sequence), id=record.id, description=record.id or ""
+    )
     doubled_path = work_dir / "ir_doubled.fasta"
     database_prefix = work_dir / "ir_doubled"
     output_path = work_dir / "ir.blast.tsv"

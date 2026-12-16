@@ -266,15 +266,13 @@ def _option_text(option: str) -> Text:
 class RichCommand(click.Command):
     """Render a compact, terminal-safe Rich help screen."""
 
-    def format_help(
-        self, context: click.Context, formatter: click.HelpFormatter
-    ) -> None:
+    def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         buffer = StringIO()
         console = Console(
             file=buffer,
             color_system="standard",
             force_terminal=True,
-            width=min(context.terminal_width or 100, 100),
+            width=min(ctx.terminal_width or 100, 100),
         )
         console.print("[bold cyan]PGA2[/]  Reference-based plastid genome annotation")
         console.print("Usage: [bold]pga2 [OPTIONS] [ARGS]...[/]")
@@ -299,14 +297,14 @@ class RichCommand(click.Command):
             ("Other", ("preflight", "version", "help")),
         )
         records = {}
-        for parameter in self.get_params(context):
-            record = parameter.get_help_record(context)
+        for parameter in self.get_params(ctx):
+            record = parameter.get_help_record(ctx)
             if record is not None and parameter.name in {"reference", "target"}:
                 option, description = record
                 record = option, f"{description}  [required]"
             records[parameter.name] = record
         for title, names in groups:
-            rows = [records[name] for name in names if records.get(name) is not None]
+            rows = [row for name in names if (row := records.get(name)) is not None]
             if not rows:
                 continue
             console.print()

@@ -106,7 +106,7 @@ def _source_qualifiers(record: SeqRecord) -> dict[str, list[str]]:
 
 
 def _genbank_target(record: SeqRecord, path: Path, fallback: str) -> TargetSequence:
-    identifier = normalize_identifier(record.id, fallback)
+    identifier = normalize_identifier(record.id or "", fallback)
     normalized = SeqRecord(
         _validated_sequence(record, path),
         id=identifier,
@@ -119,7 +119,7 @@ def _genbank_target(record: SeqRecord, path: Path, fallback: str) -> TargetSeque
         if key in _GENBANK_METADATA_KEYS
     }
     accessions = record.annotations.get("accessions")
-    if accessions:
+    if isinstance(accessions, (list, tuple)) and accessions:
         normalized.annotations["accession"] = str(accessions[0])
     normalized.dbxrefs = list(record.dbxrefs)
     return TargetSequence(

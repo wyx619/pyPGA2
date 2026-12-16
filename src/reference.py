@@ -8,7 +8,13 @@ from dataclasses import replace
 from pathlib import Path
 
 from Bio.Seq import Seq
-from Bio.SeqFeature import AfterPosition, BeforePosition, CompoundLocation, SeqFeature
+from Bio.SeqFeature import (
+    AfterPosition,
+    BeforePosition,
+    CompoundLocation,
+    SeqFeature,
+    SimpleLocation,
+)
 from Bio.SeqRecord import SeqRecord
 
 from models import FeatureKind, ReferenceFeature
@@ -64,7 +70,7 @@ def _protein_exon_sequence(nucleotide: Seq, exon_number: int) -> Seq:
     return _translate_legacy(nucleotide, offset=offset)
 
 
-def _exon_parts(feature: SeqFeature) -> list[object]:
+def _exon_parts(feature: SeqFeature) -> list[SimpleLocation]:
     location = feature.location
     if isinstance(location, CompoundLocation):
         return list(location.parts)
@@ -76,7 +82,7 @@ def _split_linked_rps12(entries: list[SeqFeature]) -> list[SeqFeature]:
     shared = None
     tails = []
     for entry in entries:
-        parts = entry.location.parts
+        parts = _exon_parts(entry)
         if len(parts) != 3:
             return []
         # PGA classifies the three segments by end - start, not their order
@@ -115,7 +121,8 @@ def _logical_features(record: SeqRecord) -> list[SeqFeature]:
             (
                 feature
                 for feature in entries
-                if len(feature.location.parts) == 1
+                if feature.location is not None
+                and len(feature.location.parts) == 1
                 and isinstance(feature.location.parts[0].start, BeforePosition)
                 and int(feature.location.parts[0].start) == 0
             ),
@@ -125,7 +132,8 @@ def _logical_features(record: SeqRecord) -> list[SeqFeature]:
             (
                 feature
                 for feature in entries
-                if len(feature.location.parts) == 1
+                if feature.location is not None
+                and len(feature.location.parts) == 1
                 and isinstance(feature.location.parts[0].end, AfterPosition)
                 and int(feature.location.parts[0].end) == len(record)
             ),
@@ -133,6 +141,7 @@ def _logical_features(record: SeqRecord) -> list[SeqFeature]:
         )
         if start_edge is None or end_edge is None:
             continue
+        assert start_edge.location is not None and end_edge.location is not None
         strand = start_edge.location.strand
         if strand != end_edge.location.strand or strand not in {-1, 1}:
             continue
@@ -167,6 +176,8 @@ def extract_reference_features(records: Iterable[SeqRecord]) -> list[ReferenceFe
     used_ids: set[str] = set()
     for record in records:
         record_id = record.id
+        if record_id is None:
+            raise ValueError("Reference record has no identifier")
         # Different reference files can carry the same accession. Keep their
         # votes independent without changing the source GenBank records.
         suffix = 2

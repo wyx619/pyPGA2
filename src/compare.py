@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from Bio import BiopythonParserWarning, SeqIO
-from Bio.SeqFeature import CompoundLocation, SimpleLocation
+from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
+
+from models import FeatureLocation
 
 _FEATURE_LINE = re.compile(r"^     ([A-Za-z][A-Za-z0-9_]*)\s+(.+)$", re.MULTILINE)
 _MALFORMED_NESTED_COMPLEMENT = re.compile(
@@ -71,7 +73,7 @@ def read_legacy_genbank(path: Path) -> SeqRecord:
     return record
 
 
-def _location_signature(location: object) -> tuple[object, ...]:
+def _location_signature(location: FeatureLocation | None) -> tuple[object, ...]:
     if location is None:
         return ("unparseable",)
     if isinstance(location, CompoundLocation):
@@ -85,7 +87,7 @@ def _location_signature(location: object) -> tuple[object, ...]:
     return ("simple", int(location.start), int(location.end), location.strand)
 
 
-def feature_signature(feature: object) -> FeatureSignature:
+def feature_signature(feature: SeqFeature) -> FeatureSignature:
     qualifiers = tuple(
         sorted(
             (key, tuple(str(value) for value in values))
@@ -104,7 +106,12 @@ def record_signature(record: SeqRecord) -> RecordSignature:
     )
     topology = record.annotations.get("topology")
     molecule_type = record.annotations.get("molecule_type")
-    return RecordSignature(str(record.seq).upper(), features, topology, molecule_type)
+    return RecordSignature(
+        str(record.seq).upper(),
+        features,
+        str(topology) if topology is not None else None,
+        str(molecule_type) if molecule_type is not None else None,
+    )
 
 
 def semantic_differences(expected: SeqRecord, actual: SeqRecord) -> list[str]:

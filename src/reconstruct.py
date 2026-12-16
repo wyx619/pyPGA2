@@ -80,7 +80,12 @@ def _sort_features(features: list[SeqFeature]) -> list[SeqFeature]:
     order = {"gene": 0, "CDS": 1, "tRNA": 2, "rRNA": 3, "repeat_region": 4}
     return sorted(
         features,
-        key=lambda feature: (int(feature.location.start), order.get(feature.type, 10)),
+        key=lambda feature: (
+            int(feature.location.start)
+            if feature.location is not None
+            else float("inf"),
+            order.get(feature.type, 10),
+        ),
     )
 
 

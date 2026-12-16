@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Literal
 
 from Bio.Seq import Seq
-from Bio.SeqFeature import SeqFeature
+from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 
+FeatureLocation = SimpleLocation | CompoundLocation
 FeatureKind = Literal["gene", "CDS", "tRNA", "rRNA"]
 QueryKind = Literal["nucleotide_rna", "nucleotide_gene", "protein_cds", "protein_exon"]
 
@@ -22,7 +23,7 @@ class ReferenceFeature:
     name: str
     kind: FeatureKind
     record_id: str
-    location: object
+    location: FeatureLocation
     sequence: Seq
     query_kind: QueryKind
     product: str | None = None
@@ -96,11 +97,16 @@ class TargetSequence:
 
     @property
     def name(self) -> str:
+        if self.record.id is None:
+            raise ValueError("Target record has no identifier")
         return self.record.id
 
     @property
     def sequence(self) -> Seq:
-        return self.record.seq
+        seq = self.record.seq
+        if seq is None:
+            raise ValueError("Target record has no sequence")
+        return seq if isinstance(seq, Seq) else Seq(seq)
 
 
 @dataclass(slots=True)

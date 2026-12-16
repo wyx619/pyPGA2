@@ -34,7 +34,7 @@ from coding import (
 from config import AnnotationConfig
 from hits import MatchedFeature
 from ir import InvertedRepeat
-from models import TargetSequence
+from models import FeatureLocation, TargetSequence
 
 _MINIMUM_CDS_LENGTH = 60
 
@@ -55,7 +55,7 @@ class ResolvedFeature:
 
     name: str
     feature_type: str
-    location: object
+    location: FeatureLocation
     product: str | None = None
     repeat_eligible: bool = True
 
@@ -222,7 +222,9 @@ def _select_locus_matches(matches: list[MatchedFeature]) -> tuple[MatchedFeature
             sources.insert(0, complete)
         layout = max(
             (m.reference.source_feature for m in sources if _has_compound_source(m)),
-            key=lambda feature: len(feature.location.parts),
+            key=lambda feature: (
+                len(feature.location.parts) if feature and feature.location else 0
+            ),
             default=None,
         )
         if layout is not None:
@@ -318,7 +320,7 @@ def _translated_intron_has_stop(
     )
 
 
-def _location_length(location: object) -> int:
+def _location_length(location: FeatureLocation) -> int:
     if isinstance(location, CompoundLocation):
         return sum(int(part.end) - int(part.start) for part in location.parts)
     return int(location.end) - int(location.start)
@@ -329,7 +331,7 @@ def _outer_span(parts: list[SimpleLocation]) -> int:
     return max(int(part.end) for part in parts) - min(int(part.start) for part in parts)
 
 
-def _legacy_coverage_length(location: object) -> int:
+def _legacy_coverage_length(location: FeatureLocation) -> int:
     """Measure an emitted location as PGA v2's one-based coordinate arithmetic.
 
     The Perl branches compare ``end - start`` rather than inclusive feature
@@ -344,12 +346,12 @@ def _legacy_coverage_length(location: object) -> int:
 
 
 def _map_location(
-    location: object,
+    location: FeatureLocation,
     repeat: InvertedRepeat,
     *,
     from_first: bool,
     sequence_length: int,
-) -> object:
+) -> FeatureLocation:
     """Translate a simple or compound location into the opposite IR copy."""
     if isinstance(location, CompoundLocation):
         return CompoundLocation(
@@ -428,7 +430,9 @@ class AnnotationResolver:
                 return self._resolve_single_rna(evidence)
         raise AssertionError(f"Unhandled locus mode: {evidence.mode}")
 
-    def _coverage_in_range(self, location: object, reference_length: int) -> bool:
+    def _coverage_in_range(
+        self, location: FeatureLocation, reference_length: int
+    ) -> bool:
         """Return whether a recovered span passes PGA's strict qcoverage bounds."""
         if reference_length <= 0:
             return False
@@ -437,7 +441,7 @@ class AnnotationResolver:
 
     def _accept_with_coverage_warning(
         self,
-        location: object,
+        location: FeatureLocation,
         reference_length: int,
         *,
         name: str,
@@ -457,7 +461,7 @@ class AnnotationResolver:
             self.warnings.append(message)
 
     def _coverage_warning(
-        self, name: str, location: object, reference_length: int, label: str
+        self, name: str, location: FeatureLocation, reference_length: int, label: str
     ) -> None:
         if reference_length <= 0:
             return
@@ -482,7 +486,7 @@ class AnnotationResolver:
         )
 
     def _noncanonical_start_warning(
-        self, name: str, location: object, label: str
+        self, name: str, location: FeatureLocation, label: str
     ) -> None:
         if location.strand not in {-1, 1}:
             return
@@ -571,7 +575,12 @@ class AnnotationResolver:
             first, middle, last = exon_matches
             if abs(first.hit.subject_start - last.hit.subject_end) > 3000:
                 location = recover_hsp_location(middle)
-                if first.hit.query_start == 1 and location.strand == -1:
+                if (
+                    source
+                    and source.location
+                    and first.hit.query_start == 1
+                    and location.strand == -1
+                ):
                     shift = (-len(source.location.parts[0])) % 3
                     location = SimpleLocation(
                         location.start, location.end + shift, strand=-1
@@ -590,6 +599,7 @@ class AnnotationResolver:
                 ]
         if (
             source is not None
+            and source.location is not None
             and len(source.location.parts) == 2
             and len(exon_matches) == 2
         ):
@@ -718,6 +728,7 @@ class AnnotationResolver:
             evidence, exon_matches, gene_match
         )
         if missing_first_parts is not None:
+            assert source is not None and source.location is not None
             outer = _outer_location(missing_first_parts)
             first, second = missing_first_parts
             gap = int(second.start) - int(first.end)
@@ -890,7 +901,7 @@ class AnnotationResolver:
                 ),
             ]
         lost_intron = _lost_single_intron(parts)
-        cds_location: object = (
+        cds_location: FeatureLocation = (
             outer if lost_intron else CompoundLocation(parts, operator="join")
         )
         reference_length = (
@@ -1329,11 +1340,12 @@ class AnnotationResolver:
             ]
         else:
             return None
-        if not all(isinstance(part, SimpleLocation) for part in mapped):
+        simple_parts = [part for part in mapped if isinstance(part, SimpleLocation)]
+        if len(simple_parts) != len(mapped):
             return None
-        span = _outer_location(mapped)
+        span = _outer_location(simple_parts)
         return (
-            mapped
+            simple_parts
             if sequence[int(span.start) : int(span.end)] == reverse_copy
             else None
         )
@@ -1561,13 +1573,13 @@ class AnnotationResolver:
 
     @staticmethod
     def _copy_location(
-        location: object,
+        location: FeatureLocation,
         candidate_start: int,
         candidate_end: int,
         candidate_strand: int,
         outer_start: int,
         outer_end: int,
-    ) -> object:
+    ) -> FeatureLocation:
         if not isinstance(location, CompoundLocation):
             return SimpleLocation(
                 candidate_start, candidate_end, strand=candidate_strand

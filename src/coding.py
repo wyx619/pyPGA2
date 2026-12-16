@@ -11,7 +11,7 @@ from Bio.Seq import Seq
 from Bio.SeqFeature import CompoundLocation, SimpleLocation
 
 from hits import MatchedFeature
-from models import TargetSequence
+from models import FeatureLocation, ReferenceFeature, TargetSequence
 
 CANONICAL_START_CODONS = frozenset({"ATG", "GTG"})
 CANONICAL_STOP_CODONS = frozenset({"TAA", "TAG", "TGA"})
@@ -142,7 +142,7 @@ def _trailing_anchor(sequence: str, offset: int, length: int) -> str:
 
 def _rna_anchor_location(
     target: TargetSequence, match: MatchedFeature, reference: Seq
-) -> SimpleLocation | None:
+) -> FeatureLocation | None:
     """Recover an rRNA boundary using PGA's terminal 9-mer anchor scan."""
     sequence = str(target.sequence).upper()
     query = str(reference).upper()
@@ -245,7 +245,7 @@ def recover_rna_location(
     match: MatchedFeature,
     *,
     reference: Seq | None = None,
-) -> SimpleLocation:
+) -> FeatureLocation:
     """Recover an rRNA with PGA's anchor rule, falling back to its HSP."""
     reference = (
         reference or match.reference.nucleotide_sequence or match.reference.sequence
@@ -268,7 +268,7 @@ def rna_anchor_found(
 
 def _trna_anchor_location(
     target: TargetSequence, match: MatchedFeature, reference: Seq
-) -> SimpleLocation | None:
+) -> FeatureLocation | None:
     """Recover a tRNA boundary with PGA's 60 bp two-terminal-anchor rule."""
     sequence = str(target.sequence).upper()
     query = str(reference).upper()
@@ -380,7 +380,7 @@ def recover_trna_location(
     match: MatchedFeature,
     *,
     reference: Seq | None = None,
-) -> SimpleLocation:
+) -> FeatureLocation:
     """Recover a tRNA with PGA's 60 bp anchor rule, or retain its HSP."""
     reference = (
         reference or match.reference.nucleotide_sequence or match.reference.sequence
@@ -403,7 +403,7 @@ def recover_exon_location(
     target: TargetSequence,
     match: MatchedFeature | None,
     *,
-    reference: object,
+    reference: ReferenceFeature | _MissingExon,
     outer_location: SimpleLocation | None = None,
 ) -> SimpleLocation:
     """Align one reference exon or place a missing terminal short exon."""
